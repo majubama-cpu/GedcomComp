@@ -1,0 +1,70 @@
+name: Compilation
+
+# Lancement : onglet « Actions » > « Compilation » > « Run workflow »,
+# ou automatiquement en publiant une étiquette (tag) commençant par v (ex. v1.1),
+# ce qui crée aussi une « Release » avec les applications à télécharger.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15          # Mac Apple Silicon (M1, M2, M3…)
+            label: macOS-AppleSilicon
+          - os: macos-15-intel    # Mac Intel
+            label: macOS-Intel
+          - os: windows-latest
+            label: Windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installation des dépendances
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Vérification rapide
+        run: python -c "import pymupdf, app, gedcom_tools, pdf_ascendance, pdf_descendance; print('modules OK')"
+
+      - name: Compilation
+        run: pyinstaller --noconfirm genealogie.spec
+
+      - name: Archive macOS
+        if: runner.os == 'macOS'
+        run: ditto -c -k --sequesterRsrc --keepParent "dist/Genealogie-GEDCOM.app" "Genealogie-GEDCOM-${{ matrix.label }}.zip"
+
+      - name: Archive Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "dist/Genealogie-GEDCOM" -DestinationPath "Genealogie-GEDCOM-${{ matrix.label }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Genealogie-GEDCOM-${{ matrix.label }}
+          path: Genealogie-GEDCOM-${{ matrix.label }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: paquets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: paquets/*.zip

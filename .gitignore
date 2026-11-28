@@ -1,0 +1,11 @@
+# fichiers de compilation
+build/
+dist/
+__pycache__/
+*.pyc
+# données généalogiques personnelles : ne pas publier
+*.ged
+*.GED
+*.pdf
+*.PDF
+.DS_Store

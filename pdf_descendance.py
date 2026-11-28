@@ -1,0 +1,319 @@
+# -*- coding: utf-8 -*-
+"""
+pdf_descendance.py — convertit un export PDF Geneanet « Descendants de … »
+(arborescence indentée) en GEDCOM 5.5.1.
+
+Structure reconnue (chaque génération est décalée vers la droite) :
+    Prénom NOM, né …, décédé …, profession.
+       Note : …                      (notes, chronologie, témoins…)
+       Sources : naissance: …, union 1: …
+    Marié le …, lieu, avec Prénom NOM, né …   (ou « Avec … », « Relation avec … »)
+       Note : … / Sources : …        (du conjoint)
+    (témoins: …)                     (note de l'union)
+    ... dont :
+              Enfant 1 …
+              Enfant 2 …
+"""
+
+import re
+
+from geneanet_common import (
+    UNION_RE, Tree, build_gedcom, convert_place, fr_date_to_ged, join_lines, parse_core,
+    pdf_positioned_lines, split_name,
+)
+
+PERSON_TAIL = re.compile(r"^(?:\.?$|,\s(?:née?|décédée?|baptisée?|inhumée?)\b|,\s[^,]+ ,\s)")
+UNION_START = re.compile(r"^(?:Mariée?|Relation|Avec)\b")
+DONT_RE = re.compile(r"^\.\.\. dont ?:")
+FAMNOTE_RE = re.compile(r"^\((?:témoins?\s*:|https?://)")
+NOT_PERSON = re.compile(r"^(?:Mariée?|Relation|Avec|Note|Sources?|Témoin|Mentionnée?|Déclarant)\b")
+TIMELINE_RE = re.compile(
+    r"^((?:vers |avant |après |en )?(?:\d{1,2}(?:er)? [a-zéû]+ )?\d{4}) : ([A-Za-zÀ-ÿ ]+?)"
+    r"(?: \(avec [^)]*\))?(?: - (.+))?$")
+SRC_KEY = r"(?:naissance|baptême|décès|inhumation|union(?: \d+)?|profession|personne|famille)"
+SRC_HEAD = re.compile(rf"(?:^|,\s+)((?:{SRC_KEY})(?:,\s*{SRC_KEY})*):\s*")
+TOL = 8   # tolérance d'indentation, en points (les générations sont espacées d'environ 25 pt)
+def is_person_start(t):
+    if NOT_PERSON.match(t) or ":" in t.split(",")[0]:
+        return False
+    m = re.match(r"^([^,]+?)(?=,\s|\.$|$)", t)
+    if not m:
+        return False
+    name = m.group(1).rstrip(".")
+    given, surname = split_name(name)
+    if not surname or not given or len(name) > 80:
+        return False
+    return bool(PERSON_TAIL.match(t[len(name):]))
+
+
+def timeline_date(s):
+    s = s.strip()
+    if re.match(r"^\d{1,2}(?:er)? [a-zéû]+ \d{4}$", s):
+        return fr_date_to_ged("le " + s)
+    if re.match(r"^\d{4}$", s):
+        return s
+    return fr_date_to_ged(s)
+
+
+class Ctx:
+    def __init__(self, indent, person):
+        self.indent = indent
+        self.person = person
+        self.fam = None
+        self.unions = []
+        self.dont = False
+        self.child_indent = None
+
+
+class DescBuilder:
+    def __init__(self, tree, include_notes=True):
+        self.t = tree
+        self.include_notes = include_notes
+        self.stack = []
+        self.open = None           # phrase en cours : [type, indent, [lignes], ctx, famille parente]
+        self.annexes = []          # [(sujet, ("person", ctx) | ("spouse", fam), [lignes])]
+        self.unknown = []
+
+    # ------------------------------------------------------------------
+    def find_ctx(self, indent):
+        for k in range(len(self.stack) - 1, -1, -1):
+            if abs(self.stack[k].indent - indent) <= TOL:
+                return k
+        return None
+
+    def start_annex(self, subject, info):
+        self.annexes.append((subject, info, []))
+
+    def add_annex(self, text):
+        if not self.annexes:
+            return
+        self.annexes[-1][2].append(text)
+
+    # ------------------------------------------------------------------
+    def feed(self, indent, t):
+        if not t:
+            self.close_open()
+            return
+        is_start = (DONT_RE.match(t) or UNION_START.match(t) or FAMNOTE_RE.match(t)
+                    or is_person_start(t) or t.startswith("Note") or t.startswith("Sources"))
+        if self.open and abs(indent - self.open[1]) <= TOL and not is_start:
+            self.open[2].append(t)
+            return
+        self.close_open()
+
+        if DONT_RE.match(t):
+            k = self.find_ctx(indent)
+            if k is None:
+                self.add_annex(t)
+                return
+            del self.stack[k + 1:]
+            ctx = self.stack[k]
+            ctx.dont = True
+            ctx.child_indent = None
+            if ctx.fam is None:
+                p = ctx.person
+                ctx.fam = self.t.family(p if p.sex != "F" else None, p if p.sex == "F" else None)
+            return
+        if UNION_START.match(t) or FAMNOTE_RE.match(t):
+            k = self.find_ctx(indent)
+            if k is not None:
+                del self.stack[k + 1:]
+                kind = "union" if UNION_START.match(t) else "famnote"
+                self.open = [kind, indent, [t], self.stack[k], None]
+                return
+        if is_person_start(t):
+            parent = self.place_person(indent)
+            if parent is not False:
+                self.open = ["person", indent, [t], None, parent]
+                return
+        self.add_annex(t)
+
+    def place_person(self, indent):
+        """Retourne le Ctx parent (None pour la racine) ou False si la ligne est une annexe."""
+        if not self.stack:
+            return None
+        for k in range(len(self.stack) - 1, -1, -1):
+            ctx = self.stack[k]
+            if ctx.dont and ctx.child_indent is not None and abs(indent - ctx.child_indent) <= TOL:
+                del self.stack[k + 1:]
+                return ctx
+            if ctx.dont and ctx.child_indent is None and indent > ctx.indent + TOL + 2:
+                del self.stack[k + 1:]
+                ctx.child_indent = indent
+                return ctx
+            if indent > ctx.indent + TOL:
+                return False          # plus à droite que la personne courante : texte annexe
+        return False
+
+    def close_open(self):
+        if not self.open:
+            return
+        kind, indent, parts, ctx, parent = self.open
+        self.open = None
+        text = join_lines(parts)
+        if kind == "person":
+            self.add_person(indent, text, parent)
+        elif kind == "union":
+            self.add_union(ctx, text)
+        elif kind == "famnote":
+            if ctx.fam is not None and self.include_notes:
+                ctx.fam.text_notes.append(text.strip("()"))
+
+    # ------------------------------------------------------------------
+    def make_person(self, core, sex_default="U"):
+        p = self.t.new_person()
+        p.given, p.surname = core["given"], core["surname"]
+        p.sex = core["sex"] if core["sex"] != "U" else sex_default
+        p.titles = list(core["titles"])
+        p.occus = list(core["occus"])
+        for tag, date, place in core["events"]:
+            ev = p.event(tag)
+            if date and not ev["date"]:
+                ev["date"] = fr_date_to_ged(date)
+            if place and not ev["place"]:
+                ev["place"] = convert_place(place, self.t.place_mode)
+        same = self.t.find_same(p)
+        if same is not None and same is not p:
+            return self.t.merge_into(same, p)
+        self.t.register(p)
+        return p
+
+    def add_person(self, indent, text, parent):
+        core = parse_core(text)
+        p = self.make_person(core)
+        ctx = Ctx(indent, p)
+        if parent is not None and parent.fam is not None:
+            self.t.add_child(parent.fam, p)
+        self.stack.append(ctx)
+        self.start_annex(p, ("person", ctx))
+
+    def add_union(self, ctx, text):
+        person = ctx.person
+        m = UNION_RE.match(text.rstrip(". "))
+        if not m:
+            self.unknown.append("union : " + text[:120])
+            return
+        kw = m.group("kw")
+        if person.sex == "U" and kw in ("Marié", "Mariée"):
+            person.sex = "F" if kw == "Mariée" else "M"
+        sp_core = parse_core(m.group("spouse"))
+        if sp_core["sex"] == "U":
+            sp_core["sex"] = {"M": "F", "F": "M"}.get(person.sex, "U")
+        spouse = None
+        if not (sp_core["given"] in ("", "?") and sp_core["surname"] in ("", "?")
+                and not sp_core["events"]):
+            spouse = self.make_person(sp_core, sp_core["sex"])
+        if spouse is not None:
+            fam = self.t.couple(person, spouse)
+        else:
+            fam = self.t.family(person if person.sex != "F" else None,
+                                person if person.sex == "F" else None, create=True)
+        fam.kind = fam.kind or ("MARR" if kw and kw.startswith("Mari") else
+                                "REL" if kw == "Relation" else None)
+        if m.group("date") and not fam.date:
+            fam.date = fr_date_to_ged(m.group("date"))
+        if m.group("place") and not fam.place:
+            fam.place = convert_place(m.group("place"), self.t.place_mode)
+        ctx.fam = fam
+        ctx.unions.append(fam)
+        ctx.dont = False
+        ctx.child_indent = None
+        if spouse is not None:
+            self.start_annex(spouse, ("spouse", fam))
+        else:
+            self.start_annex(person, ("person", ctx))
+
+    # ------------------------------------------------------------------
+    def finish(self):
+        self.close_open()
+        for subject, info, lines in self.annexes:
+            if subject not in self.t.persons:
+                continue
+            self.process_annex(subject, info, lines)
+
+    def process_annex(self, person, info, lines):
+        if not lines:
+            return
+        src_idx = next((k for k, l in enumerate(lines) if l.startswith("Sources :")), None)
+        note_lines = lines if src_idx is None else lines[:src_idx]
+        src_lines = [] if src_idx is None else lines[src_idx:]
+        # notes et chronologie
+        clean = []
+        for l in note_lines:
+            if l.startswith("Note :"):
+                l = l[len("Note :"):].strip()
+                if not l:
+                    continue
+            clean.append(l)
+            m = TIMELINE_RE.match(l)
+            if m and m.group(2).strip() == "Résidence":
+                place = m.group(3)
+                person.extra_events.append(
+                    ("RESI", timeline_date(m.group(1)),
+                     convert_place(place, self.t.place_mode) if place else None, None))
+        if clean and self.include_notes:
+            note = "\n".join(clean).strip()
+            if note and note not in person.text_notes:
+                person.text_notes.append(note)
+        # sources
+        if src_lines:
+            text = "\n".join(src_lines)[len("Sources :"):].strip()
+            hits = list(SRC_HEAD.finditer(text))
+            if not hits:
+                self.unknown.append("sources : " + text[:80])
+            for k, h in enumerate(hits):
+                end = hits[k + 1].start() if k + 1 < len(hits) else len(text)
+                body = re.sub(r"^-\s*", "", text[h.end():end].strip()).strip(" ,")
+                if not body:
+                    continue
+                pieces = [x.strip(" ,\n") for x in
+                          re.split(r"\n-\s+(?=\d{4} \S|Geneanet\b|&)", body) if x.strip(" ,\n")]
+                for piece in pieces:
+                    self.cite(person, info, h.group(1), self.t.source(piece))
+
+    def cite(self, person, info, keys, sid):
+        for k in re.split(r",\s*", keys):
+            k = k.strip()
+            if k in ("naissance", "baptême", "décès", "inhumation"):
+                tag = {"naissance": "BIRT", "baptême": "BAPM", "décès": "DEAT",
+                       "inhumation": "BURI"}[k]
+                lst = person.event(tag)["sources"]
+                if sid not in lst:
+                    lst.append(sid)
+            elif k.startswith("union"):
+                m = re.match(r"union(?: (\d+))?", k)
+                n = int(m.group(1)) if m.group(1) else 1
+                if info[0] == "spouse":
+                    fam = info[1]
+                else:
+                    unions = info[1].unions
+                    fam = unions[n - 1] if 0 < n <= len(unions) else (unions[0] if unions else None)
+                if fam is not None and sid not in fam.sources:
+                    fam.sources.append(sid)
+            elif ("SRC", sid) not in person.notes:
+                person.notes.append(("SRC", sid))
+
+
+def convert(pdf_path, place_mode="heredis", include_notes=True):
+    """PDF de descendance -> (texte GEDCOM, statistiques, passages non reconnus)."""
+    lines, footer = pdf_positioned_lines(pdf_path)
+    title = next((t for _, t in lines if t.startswith("Descendants de")), None)
+    tree = Tree(place_mode)
+    b = DescBuilder(tree, include_notes)
+    started = False
+    for indent, t in lines:
+        if not started:
+            # on saute l'en-tête (« Descendants de … », « Jusqu'à la … génération »)
+            if t.startswith("Descendants de") or t.startswith("Jusqu'à") or not t:
+                continue
+            started = True
+        b.feed(indent, t)
+    b.finish()
+    if not tree.persons:
+        raise ValueError("Aucun individu trouvé : ce PDF n'est pas une descendance Geneanet, "
+                         "ou sa mise en page n'est pas reconnue.")
+    ged = build_gedcom(tree, title, footer, place_mode)
+    stats = {"individus": len(tree.persons),
+             "familles": len([f for f in tree.families if f.husb or f.wife]),
+             "sources": len(tree.sources), "titre": title or ""}
+    return ged, stats, b.unknown

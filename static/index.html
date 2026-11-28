@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Geneanet PDF → GEDCOM · comparaison et fusion</title>
+<style>
+  :root {
+    --bg: #f6f4ef; --card: #ffffff; --ink: #2b2a27; --muted: #6f6a60; --line: #e3ded3;
+    --accent: #8a5a2b; --accent-soft: #f3e8dc; --ok: #2f7a4a; --ok-soft: #e3f2e8;
+    --warn: #a86a12; --warn-soft: #fbf0dc; --err: #a33a2b; --err-soft: #f8e4e0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 28px 32px 8px; max-width: 1200px; margin: 0 auto; }
+  header h1 { margin: 0; font-size: 24px; font-weight: 650; letter-spacing: -0.01em; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  main { max-width: 1200px; margin: 0 auto; padding: 8px 32px 60px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          padding: 22px 24px; margin-top: 18px; }
+  .card h2 { margin: 0 0 4px; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .step { display: inline-flex; width: 26px; height: 26px; border-radius: 50%;
+          background: var(--accent); color: #fff; font-size: 14px; align-items: center;
+          justify-content: center; font-weight: 600; flex: none; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .row { display: flex; gap: 18px; flex-wrap: wrap; align-items: flex-start; }
+  .field { margin: 12px 0; }
+  .field > label.t { display: block; font-weight: 600; margin-bottom: 6px; }
+  .choice { display: inline-flex; align-items: center; gap: 6px; margin-right: 18px;
+            cursor: pointer; }
+  .question { background: var(--accent-soft); border-radius: 10px; padding: 12px 16px; }
+  .question .t { font-weight: 600; }
+  input[type=file] { font: inherit; }
+  button { font: inherit; border: 1px solid var(--accent); background: var(--accent);
+           color: #fff; padding: 8px 16px; border-radius: 8px; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  .slot { flex: 1 1 320px; border: 1px dashed var(--line); border-radius: 10px;
+          padding: 14px 16px; background: #fcfbf8; }
+  .slot h3 { margin: 0 0 8px; font-size: 15px; }
+  .slot .loaded { color: var(--ok); font-size: 14px; margin-top: 8px; }
+  .msg { border-radius: 8px; padding: 10px 14px; margin-top: 14px; font-size: 14px;
+         white-space: pre-wrap; }
+  .msg.ok { background: var(--ok-soft); color: var(--ok); }
+  .msg.warn { background: var(--warn-soft); color: var(--warn); }
+  .msg.err { background: var(--err-soft); color: var(--err); }
+  .stats { display: flex; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+  .stat { background: #faf8f4; border: 1px solid var(--line); border-radius: 10px;
+          padding: 10px 16px; min-width: 120px; }
+  .stat b { display: block; font-size: 22px; }
+  .stat span { color: var(--muted); font-size: 13px; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; align-items: center; }
+  .toolbar { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 16px 0 8px; }
+  .toolbar .count { margin-left: auto; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px;
+       text-transform: uppercase; letter-spacing: .04em; padding: 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr.checked td { background: #fbf7f1; }
+  .pname { font-weight: 600; }
+  .pinfo { color: var(--muted); font-size: 13px; }
+  .badge { display: inline-block; min-width: 42px; text-align: center; border-radius: 999px;
+           padding: 2px 8px; font-weight: 600; font-size: 13px; }
+  .b-high { background: var(--ok-soft); color: var(--ok); }
+  .b-mid { background: var(--warn-soft); color: var(--warn); }
+  .b-low { background: #eee; color: #666; }
+  .reasons { font-size: 12.5px; color: var(--muted); }
+  .reasons .neg { color: var(--err); }
+  .hidden { display: none !important; }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; font-weight: 600; }
+  .note { font-size: 13px; color: var(--muted); }
+  .banner { max-width: 1200px; margin: 10px auto 0; padding: 0 32px; }
+  input[type=range] { vertical-align: middle; }
+</style>
+</head>
+<body>
+<header style="display:flex;align-items:flex-start;gap:16px">
+  <div style="flex:1">
+    <h1>Geneanet PDF → GEDCOM · comparaison et fusion</h1>
+    <p>Tout est traité sur votre ordinateur ; aucun fichier n'est envoyé sur Internet.</p>
+  </div>
+  <button class="ghost" id="btnQuit" style="margin-top:6px">Quitter</button>
+</header>
+<div class="banner" id="banner"></div>
+<main>
+
+<!-- 1. Conversion ------------------------------------------------------------>
+<section class="card">
+  <h2><span class="step">1</span>Convertir un PDF Geneanet en GEDCOM</h2>
+  <p class="sub">Export PDF « Ascendants de … » ou « Descendants de … » produit par Geneanet.</p>
+
+  <div class="field">
+    <label class="t" for="pdf">Fichier PDF</label>
+    <input type="file" id="pdf" accept=".pdf,application/pdf">
+  </div>
+
+  <div class="field question" id="kindBox">
+    <div class="t">Ce PDF est-il une ascendance ou une descendance ?</div>
+    <label class="choice"><input type="radio" name="kind" value="ascendance"> Ascendance (liste numérotée Sosa)</label>
+    <label class="choice"><input type="radio" name="kind" value="descendance"> Descendance (arborescence)</label>
+  </div>
+
+  <div class="row">
+    <div class="field">
+      <label class="t">Format des lieux</label>
+      <label class="choice"><input type="radio" name="lieux" value="heredis" checked> Heredis (Commune, CP, Dépt, Région, Pays, Subdivision)</label>
+      <label class="choice"><input type="radio" name="lieux" value="geneanet"> Texte Geneanet d'origine</label>
+    </div>
+    <div class="field" id="notesBox">
+      <label class="t">Descendance</label>
+      <label class="choice"><input type="checkbox" id="notes" checked> Importer les notes (chronologies, témoins…)</label>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button id="btnConvert" disabled>Convertir</button>
+    <span class="note" id="convertHint">Choisissez un PDF et répondez à la question.</span>
+  </div>
+  <div id="convertOut"></div>
+</section>
+
+<!-- 2. Comparaison ------------------------------------------------------------>
+<section class="card">
+  <h2><span class="step">2</span>Comparer deux fichiers GEDCOM</h2>
+  <p class="sub">Le fichier A est le fichier principal : ses données priment en cas de divergence.</p>
+  <div class="row">
+    <div class="slot">
+      <h3>Fichier A (principal)</h3>
+      <input type="file" id="gedA" accept=".ged,.gedcom,text/plain">
+      <div class="loaded" id="infoA"></div>
+    </div>
+    <div class="slot">
+      <h3>Fichier B</h3>
+      <input type="file" id="gedB" accept=".ged,.gedcom,text/plain">
+      <div class="loaded" id="infoB"></div>
+    </div>
+  </div>
+  <div class="actions">
+    <button id="btnSwap" class="ghost">Inverser A et B</button>
+    <button id="btnCompare" disabled>Rechercher les doublons</button>
+  </div>
+  <div id="compareOut"></div>
+
+  <div id="review" class="hidden">
+    <div class="toolbar">
+      <label>Afficher à partir de <input type="range" id="minScore" min="45" max="100" value="45">
+        <b id="minScoreVal">45</b></label>
+      <button class="ghost" id="btnCheckHigh">Cocher les scores ≥ 75</button>
+      <button class="ghost" id="btnUncheck">Tout décocher</button>
+      <span class="count" id="count"></span>
+    </div>
+    <p class="note">Les paires cochées seront fusionnées. Une personne ne peut appartenir qu'à une seule paire :
+      cocher une paire décoche celles qui partagent la même personne. Les paires fondées sur le nom seul
+      (sans date ni parent commun) plafonnent à 50.</p>
+    <table>
+      <thead><tr><th></th><th>Score</th><th>Fichier A</th><th>Fichier B</th><th>Indices</th></tr></thead>
+      <tbody id="pairs"></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- 3. Fusion ------------------------------------------------------------------>
+<section class="card">
+  <h2><span class="step">3</span>Fusionner en un seul GEDCOM</h2>
+  <p class="sub">Les individus des paires cochées sont fusionnés ; le reste du fichier B est ajouté.</p>
+  <div class="field">
+    <label class="choice"><input type="checkbox" id="conflictNotes" checked> Ajouter une note sur les individus dont les dates ou lieux divergent</label><br>
+    <label class="choice"><input type="checkbox" id="nameVariants" checked> Conserver les variantes de nom (ex. Gignac / GINHAC) comme noms secondaires</label>
+  </div>
+  <div class="field">
+    <label class="t" for="outName">Nom du fichier fusionné</label>
+    <input type="text" id="outName" value="fusion.ged" style="font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px;width:320px">
+  </div>
+  <div class="actions">
+    <button id="btnMerge" disabled>Fusionner</button>
+    <span class="note" id="mergeHint">Chargez deux fichiers à l'étape 2.</span>
+  </div>
+  <div id="mergeOut"></div>
+</section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const state = { pdf: null, pdfName: "", converted: null, A: null, B: null, cands: [], checked: new Set() };
+
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function msg(el, kind, text) { el.insertAdjacentHTML("beforeend", `<div class="msg ${kind}">${esc(text)}</div>`); }
+
+function fileToB64(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result.split(",")[1]);
+    r.onerror = () => rej(r.error);
+    r.readAsDataURL(file);
+  });
+}
+function textToB64(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function download(text, name) {
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+async function api(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok || data.error) throw new Error(data.error || ("Erreur " + r.status));
+  return data;
+}
+
+// ---- signe de vie (la version compilée s'arrête quelques minutes après la fermeture de l'onglet)
+setInterval(() => fetch("/api/ping", { method: "POST", body: "{}" }).catch(() => {}), 20000);
+$("btnQuit").addEventListener("click", async () => {
+  if (!confirm("Arrêter l'application ? Pensez à télécharger vos fichiers avant.")) return;
+  try { await fetch("/api/quit", { method: "POST", body: "{}" }); } catch (e) {}
+  document.body.innerHTML = `<main><div class="card"><h2>Application arrêtée</h2><p class="sub">Vous pouvez fermer cet onglet. Relancez l'application pour l'utiliser à nouveau.</p></div></main>`;
+});
+
+// ---- 1. conversion
+function updateConvertButton() {
+  const kind = document.querySelector("input[name=kind]:checked");
+  $("btnConvert").disabled = !(state.pdf && kind);
+  $("convertHint").textContent = !state.pdf ? "Choisissez un PDF." : (!kind ? "Répondez à la question : ascendance ou descendance ?" : "");
+  $("notesBox").style.opacity = (kind && kind.value === "descendance") ? 1 : .45;
+}
+$("pdf").addEventListener("change", (e) => {
+  state.pdf = e.target.files[0] || null;
+  state.pdfName = state.pdf ? state.pdf.name : "";
+  document.querySelectorAll("input[name=kind]").forEach(r => r.checked = false);
+  $("convertOut").innerHTML = "";
+  updateConvertButton();
+});
+document.querySelectorAll("input[name=kind]").forEach(r => r.addEventListener("change", updateConvertButton));
+
+$("btnConvert").addEventListener("click", async () => {
+  const out = $("convertOut"); out.innerHTML = "";
+  $("btnConvert").disabled = true; $("btnConvert").textContent = "Conversion en cours…";
+  try {
+    const data = await api("/api/convert", {
+      pdf: await fileToB64(state.pdf), filename: state.pdfName,
+      type: document.querySelector("input[name=kind]:checked").value,
+      lieux: document.querySelector("input[name=lieux]:checked").value,
+      notes: $("notes").checked,
+    });
+    state.converted = data;
+    const s = data.stats;
+    out.innerHTML = `<div class="msg ok">${esc(s.titre || "Conversion terminée")} : conversion terminée.</div>
+      <div class="stats">
+        <div class="stat"><b>${s.individus}</b><span>individus</span></div>
+        <div class="stat"><b>${s.familles}</b><span>familles</span></div>
+        <div class="stat"><b>${s.sources}</b><span>sources</span></div>
+      </div>
+      <div class="actions">
+        <button id="dlConv">Télécharger ${esc(data.filename)}</button>
+        <button class="ghost" id="useA">Utiliser comme fichier A</button>
+        <button class="ghost" id="useB">Utiliser comme fichier B</button>
+      </div>`;
+    (data.warnings || []).length && msg(out, "warn", data.warnings.join("\n"));
+    $("dlConv").onclick = () => download(data.ged, data.filename);
+    $("useA").onclick = () => setSlot("A", { b64: textToB64(data.ged), name: data.filename, converted: true });
+    $("useB").onclick = () => setSlot("B", { b64: textToB64(data.ged), name: data.filename, converted: true });
+  } catch (err) { msg(out, "err", err.message); }
+  $("btnConvert").textContent = "Convertir"; updateConvertButton();
+});
+
+// ---- 2. comparaison
+function setSlot(which, obj) {
+  state[which] = obj;
+  $("info" + which).textContent = obj ? ("✓ " + obj.name + (obj.converted ? " (issu de la conversion)" : "")) : "";
+  if (obj && obj.converted) $("ged" + which).value = "";
+  resetReview();
+}
+function resetReview() {
+  state.cands = []; state.checked.clear();
+  $("review").classList.add("hidden"); $("compareOut").innerHTML = ""; $("mergeOut").innerHTML = "";
+  $("btnCompare").disabled = !(state.A && state.B);
+  $("btnMerge").disabled = !(state.A && state.B);
+  $("mergeHint").textContent = (state.A && state.B) ? "Sans comparaison, les deux fichiers seront simplement réunis." : "Chargez deux fichiers à l'étape 2.";
+}
+for (const w of ["A", "B"]) {
+  $("ged" + w).addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    state[w] = { b64: await fileToB64(f), name: f.name };
+    $("info" + w).textContent = "✓ " + f.name;
+    resetReview();
+  });
+}
+$("btnSwap").addEventListener("click", () => {
+  [state.A, state.B] = [state.B, state.A];
+  $("infoA").textContent = state.A ? "✓ " + state.A.name : "";
+  $("infoB").textContent = state.B ? "✓ " + state.B.name : "";
+  $("gedA").value = ""; $("gedB").value = "";
+  resetReview();
+});
+
+$("btnCompare").addEventListener("click", async () => {
+  const out = $("compareOut"); out.innerHTML = "";
+  $("btnCompare").disabled = true; $("btnCompare").textContent = "Comparaison en cours…";
+  try {
+    const data = await api("/api/compare", { a: state.A.b64, b: state.B.b64, min_score: 45 });
+    state.cands = data.candidats; state.checked.clear();
+    data.candidats.forEach((c, i) => { if (c.auto) state.checked.add(i); });
+    msg(out, "ok", `${data.nb_a} individus dans A, ${data.nb_b} dans B : ${data.candidats.length} doublon(s) possible(s), dont ${state.checked.size} présélectionné(s) (score ≥ 75).`);
+    (data.warnings || []).length && msg(out, "warn", data.warnings.join("\n"));
+    $("review").classList.toggle("hidden", data.candidats.length === 0);
+    renderPairs();
+  } catch (err) { msg(out, "err", err.message); }
+  $("btnCompare").textContent = "Rechercher les doublons"; $("btnCompare").disabled = false;
+});
+
+function personCell(p) {
+  const lines = [];
+  if (p.naissance) lines.push("° " + p.naissance);
+  if (p.deces) lines.push("† " + p.deces);
+  const par = [p.pere, p.mere].filter(Boolean).join(" et ");
+  if (par) lines.push("Parents : " + par);
+  if (p.conjoints && p.conjoints.length) lines.push("Conjoint(s) : " + p.conjoints.join(", "));
+  return `<div class="pname">${esc(p.nom)} <span class="pinfo">${p.sexe === "M" ? "♂" : p.sexe === "F" ? "♀" : ""}</span></div>
+          <div class="pinfo">${lines.map(esc).join("<br>")}</div>`;
+}
+function renderPairs() {
+  const min = +$("minScore").value;
+  const rows = state.cands.map((c, i) => {
+    if (c.score < min && !state.checked.has(i)) return "";
+    const cls = c.score >= 75 ? "b-high" : c.score >= 60 ? "b-mid" : "b-low";
+    const reasons = c.raisons.map(r => /différent|écart de ([3-9]|\d\d)/.test(r) ? `<span class="neg">${esc(r)}</span>` : esc(r)).join(" · ");
+    return `<tr class="${state.checked.has(i) ? "checked" : ""}">
+      <td><input type="checkbox" data-i="${i}" ${state.checked.has(i) ? "checked" : ""}></td>
+      <td><span class="badge ${cls}">${c.score}</span></td>
+      <td>${personCell(c.A)}</td><td>${personCell(c.B)}</td>
+      <td class="reasons">${reasons}</td></tr>`;
+  }).join("");
+  $("pairs").innerHTML = rows || `<tr><td colspan="5" class="note">Aucune paire à ce seuil.</td></tr>`;
+  $("pairs").querySelectorAll("input[type=checkbox]").forEach(cb => cb.addEventListener("change", onCheck));
+  $("count").textContent = `${state.checked.size} paire(s) cochée(s) sur ${state.cands.length}`;
+}
+function onCheck(e) {
+  const i = +e.target.dataset.i;
+  if (e.target.checked) {
+    const c = state.cands[i];
+    for (const j of [...state.checked]) {
+      const o = state.cands[j];
+      if (o.a === c.a || o.b === c.b) state.checked.delete(j);
+    }
+    state.checked.add(i);
+  } else state.checked.delete(i);
+  renderPairs();
+}
+$("minScore").addEventListener("input", () => { $("minScoreVal").textContent = $("minScore").value; renderPairs(); });
+$("btnUncheck").addEventListener("click", () => { state.checked.clear(); renderPairs(); });
+$("btnCheckHigh").addEventListener("click", () => {
+  const usedA = new Set(), usedB = new Set();
+  state.checked.forEach(j => { usedA.add(state.cands[j].a); usedB.add(state.cands[j].b); });
+  state.cands.forEach((c, i) => {
+    if (c.score >= 75 && !state.checked.has(i) && !usedA.has(c.a) && !usedB.has(c.b)) {
+      state.checked.add(i); usedA.add(c.a); usedB.add(c.b);
+    }
+  });
+  renderPairs();
+});
+
+// ---- 3. fusion
+$("btnMerge").addEventListener("click", async () => {
+  const out = $("mergeOut"); out.innerHTML = "";
+  $("btnMerge").disabled = true; $("btnMerge").textContent = "Fusion en cours…";
+  try {
+    const pairs = [...state.checked].map(i => [state.cands[i].a, state.cands[i].b]);
+    const data = await api("/api/merge", {
+      a: state.A.b64, b: state.B.b64, pairs, b_name: state.B.name,
+      conflict_notes: $("conflictNotes").checked, name_variants: $("nameVariants").checked,
+    });
+    const r = data.report;
+    const added = Object.entries(r.ajoutes || {}).map(([k, v]) => `${v} ${({INDI:"individus",FAM:"familles",SOUR:"sources",OBJE:"médias",REPO:"dépôts",NOTE:"notes"})[k] || k}`).join(", ") || "rien";
+    out.innerHTML = `<div class="msg ok">Fusion terminée : ${r.total_individus} individus et ${r.total_familles} familles dans le fichier final.</div>
+      <div class="stats">
+        <div class="stat"><b>${r.individus_fusionnes}</b><span>individus fusionnés</span></div>
+        <div class="stat"><b>${r.familles_fusionnees}</b><span>familles fusionnées</span></div>
+        <div class="stat"><b>${r.sources_reutilisees}</b><span>sources/médias réutilisés</span></div>
+        <div class="stat"><b>${r.divergences.length}</b><span>divergences</span></div>
+      </div>
+      <p class="note">Ajouté depuis B : ${esc(added)}.</p>
+      <div class="actions"><button id="dlMerge">Télécharger ${esc($("outName").value || "fusion.ged")}</button></div>`;
+    $("dlMerge").onclick = () => download(data.ged, $("outName").value || "fusion.ged");
+    if (r.divergences.length) {
+      out.insertAdjacentHTML("beforeend", `<details open><summary>Divergences (la valeur de A est conservée)</summary>
+        <table><thead><tr><th>Individu</th><th>Événement</th><th>A (conservé)</th><th>B</th></tr></thead><tbody>
+        ${r.divergences.map(d => `<tr><td>${esc(d.qui)}</td><td>${esc(d.evenement)} – ${esc(d.champ)}</td><td>${esc(d.A)}</td><td>${esc(d.B)}</td></tr>`).join("")}
+        </tbody></table></details>`);
+    }
+    if (r.precisions && r.precisions.length) {
+      out.insertAdjacentHTML("beforeend", `<details><summary>Dates précisées grâce à B (${r.precisions.length})</summary>
+        <table><thead><tr><th>Individu</th><th>Événement</th><th>Avant</th><th>Après</th></tr></thead><tbody>
+        ${r.precisions.map(d => `<tr><td>${esc(d.qui)}</td><td>${esc(d.evenement)}</td><td>${esc(d.avant)}</td><td>${esc(d.apres)}</td></tr>`).join("")}
+        </tbody></table></details>`);
+    }
+  } catch (err) { msg(out, "err", err.message); }
+  $("btnMerge").textContent = "Fusionner"; $("btnMerge").disabled = false;
+});
+updateConvertButton();
+</script>
+</body>
+</html>
