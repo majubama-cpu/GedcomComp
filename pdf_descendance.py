@@ -22,7 +22,7 @@ from geneanet_common import (
     pdf_positioned_lines, split_name,
 )
 
-PERSON_TAIL = re.compile(r"^(?:\.?$|,\s(?:née?|décédée?|baptisée?|inhumée?)\b|,\s[^,]+ ,\s)")
+PERSON_TAIL = re.compile(r"^(?:\.?$|,\s(?:née?|né\(e\)|décédée?|décédé\(e\)|baptisée?|baptisé\(e\)|inhumée?|inhumé\(e\))(?:\b|(?<=\))|$)|,\s[^,]+ ,\s)")
 UNION_START = re.compile(r"^(?:Mariée?|Relation|Avec)\b")
 DONT_RE = re.compile(r"^\.\.\. dont ?:")
 FAMNOTE_RE = re.compile(r"^\((?:témoins?\s*:|https?://)")
@@ -33,17 +33,44 @@ TIMELINE_RE = re.compile(
 SRC_KEY = r"(?:naissance|baptême|décès|inhumation|union(?: \d+)?|profession|personne|famille)"
 SRC_HEAD = re.compile(rf"(?:^|,\s+)((?:{SRC_KEY})(?:,\s*{SRC_KEY})*):\s*")
 TOL = 8   # tolérance d'indentation, en points (les générations sont espacées d'environ 25 pt)
-def is_person_start(t):
-    if NOT_PERSON.match(t) or ":" in t.split(",")[0]:
-        return False
-    m = re.match(r"^([^,]+?)(?=,\s|\.$|$)", t)
+MASKED_RE = re.compile(r"^Personne masquée(?:\.|\s+dont\s?:)?$")
+DONT_END_RE = re.compile(r"\s*\bdont\s?:\s*$")
+FREE_TOKEN = re.compile(r"^(?:[A-ZÀ-Ý(][\w'’().\-]*|d'[A-ZÀ-Ý][\w'’\-]*|"
+                        r"de|du|des|la|le|les|van|von|der|den|di|da|del|dit|dite|y)$")
+STRONG_TAIL = re.compile(r"^,\s(?:né\(e\)|décédé\(e\)|baptisé\(e\)|inhumé\(e\)|née?|décédée?|baptisée?|inhumée?)(?:\b|(?<=\))|$)")
+
+
+def person_start_strength(t, free=False):
+    """0 : pas un début de personne ; 1 : début possible (« Nom. ») ; 2 : début certain."""
+    if MASKED_RE.match(t):
+        return 2
+    if NOT_PERSON.match(t) or ":" in t.split(",")[0].replace("dont :", ""):
+        return 0
+    t2 = DONT_END_RE.sub(".", t)
+    m = re.match(r"^([^,]+?)(?=,\s|\.$|$)", t2)
     if not m:
-        return False
-    name = m.group(1).rstrip(".")
+        return 0
+    name = m.group(1).rstrip(".").strip()
+    tail = t2[len(m.group(1)):]
+    if len(name) > 80:
+        return 0
     given, surname = split_name(name)
-    if not surname or not given or len(name) > 80:
-        return False
-    return bool(PERSON_TAIL.match(t[len(name):]))
+    if surname and given:                       # NOM en capitales : style classique
+        return 2 if PERSON_TAIL.match(tail) else 0
+    if not free:
+        return 0
+    toks = name.split()
+    if len(toks) < 2 or not all(FREE_TOKEN.match(x) for x in toks) or re.search(r"\d", name):
+        return 0
+    if STRONG_TAIL.match(tail):
+        return 2
+    if re.match(r"^\.?$", tail) or re.match(r"^,\s[^,]+ ,\s", tail):
+        return 1
+    return 0
+
+
+def is_person_start(t, free=False):
+    return person_start_strength(t, free) > 0
 
 
 def timeline_date(s):
@@ -66,9 +93,10 @@ class Ctx:
 
 
 class DescBuilder:
-    def __init__(self, tree, include_notes=True):
+    def __init__(self, tree, include_notes=True, free_names=False):
         self.t = tree
         self.include_notes = include_notes
+        self.free = free_names
         self.stack = []
         self.open = None           # phrase en cours : [type, indent, [lignes], ctx, famille parente]
         self.annexes = []          # [(sujet, ("person", ctx) | ("spouse", fam), [lignes])]
@@ -90,12 +118,23 @@ class DescBuilder:
         self.annexes[-1][2].append(text)
 
     # ------------------------------------------------------------------
+    def open_complete(self):
+        """La phrase en cours est-elle terminée (point final ou « dont : ») ?"""
+        if not self.open:
+            return True
+        last = self.open[2][-1].rstrip()
+        return last.endswith(".") or last.endswith(":")
+
     def feed(self, indent, t):
         if not t:
             self.close_open()
             return
-        is_start = (DONT_RE.match(t) or UNION_START.match(t) or FAMNOTE_RE.match(t)
-                    or is_person_start(t) or t.startswith("Note") or t.startswith("Sources"))
+        strength = person_start_strength(t, self.free)
+        if strength == 1 and not self.open_complete():
+            strength = 0                       # « Nova Scotia. » : suite de la phrase
+        is_start = (DONT_END_RE.search(t) and t.startswith("...")) or DONT_RE.match(t) \
+            or UNION_START.match(t) or FAMNOTE_RE.match(t) or strength \
+            or t.startswith("Note") or t.startswith("Sources")
         if self.open and abs(indent - self.open[1]) <= TOL and not is_start:
             self.open[2].append(t)
             return
@@ -107,12 +146,7 @@ class DescBuilder:
                 self.add_annex(t)
                 return
             del self.stack[k + 1:]
-            ctx = self.stack[k]
-            ctx.dont = True
-            ctx.child_indent = None
-            if ctx.fam is None:
-                p = ctx.person
-                ctx.fam = self.t.family(p if p.sex != "F" else None, p if p.sex == "F" else None)
+            self.open_children(self.stack[k])
             return
         if UNION_START.match(t) or FAMNOTE_RE.match(t):
             k = self.find_ctx(indent)
@@ -121,12 +155,19 @@ class DescBuilder:
                 kind = "union" if UNION_START.match(t) else "famnote"
                 self.open = [kind, indent, [t], self.stack[k], None]
                 return
-        if is_person_start(t):
+        if strength:
             parent = self.place_person(indent)
             if parent is not False:
                 self.open = ["person", indent, [t], None, parent]
                 return
         self.add_annex(t)
+
+    def open_children(self, ctx):
+        ctx.dont = True
+        ctx.child_indent = None
+        if ctx.fam is None:
+            p = ctx.person
+            ctx.fam = self.t.family(p if p.sex != "F" else None, p if p.sex == "F" else None)
 
     def place_person(self, indent):
         """Retourne le Ctx parent (None pour la racine) ou False si la ligne est une annexe."""
@@ -151,10 +192,17 @@ class DescBuilder:
         kind, indent, parts, ctx, parent = self.open
         self.open = None
         text = join_lines(parts)
+        ends_dont = bool(DONT_END_RE.search(text)) and kind in ("person", "union")
+        if ends_dont:
+            text = DONT_END_RE.sub("", text).rstrip(" ,") + "."
         if kind == "person":
             self.add_person(indent, text, parent)
+            if ends_dont:
+                self.open_children(self.stack[-1])
         elif kind == "union":
             self.add_union(ctx, text)
+            if ends_dont:
+                self.open_children(ctx)
         elif kind == "famnote":
             if ctx.fam is not None and self.include_notes:
                 ctx.fam.text_notes.append(text.strip("()"))
@@ -178,9 +226,17 @@ class DescBuilder:
         self.t.register(p)
         return p
 
+    @staticmethod
+    def masked_core(sex="U"):
+        return {"given": "Personne masquée", "surname": "", "titles": [], "events": [],
+                "occus": [], "parents": None, "voir": None, "sosa_parents": None, "sex": sex}
+
     def add_person(self, indent, text, parent):
-        core = parse_core(text)
-        p = self.make_person(core)
+        if MASKED_RE.match(text):
+            p = self.make_person(self.masked_core())
+            p.text_notes.append("Personne masquée sur Geneanet (personne vivante ou protégée).")
+        else:
+            p = self.make_person(parse_core(text, self.free))
         ctx = Ctx(indent, p)
         if parent is not None and parent.fam is not None:
             self.t.add_child(parent.fam, p)
@@ -196,13 +252,18 @@ class DescBuilder:
         kw = m.group("kw")
         if person.sex == "U" and kw in ("Marié", "Mariée"):
             person.sex = "F" if kw == "Mariée" else "M"
-        sp_core = parse_core(m.group("spouse"))
+        if MASKED_RE.match(m.group("spouse").strip()):
+            sp_core = self.masked_core()
+        else:
+            sp_core = parse_core(m.group("spouse"), self.free)
         if sp_core["sex"] == "U":
             sp_core["sex"] = {"M": "F", "F": "M"}.get(person.sex, "U")
         spouse = None
         if not (sp_core["given"] in ("", "?") and sp_core["surname"] in ("", "?")
                 and not sp_core["events"]):
             spouse = self.make_person(sp_core, sp_core["sex"])
+            if sp_core["given"] == "Personne masquée" and not sp_core["surname"]:
+                spouse.text_notes.append("Personne masquée sur Geneanet (personne vivante ou protégée).")
         if spouse is not None:
             fam = self.t.couple(person, spouse)
         else:
@@ -294,12 +355,24 @@ class DescBuilder:
                 person.notes.append(("SRC", sid))
 
 
+def detect_free_names(lines):
+    """Vrai si les noms ne sont pas écrits en capitales (style de certains arbres Geneanet)."""
+    for _, t in lines:
+        if not t or t.startswith("Descendants de") or t.startswith("Jusqu'à"):
+            continue
+        m = re.match(r"^([^,]+?)(?=,\s|\.$|$)", t)
+        name = m.group(1).rstrip(".") if m else ""
+        return not split_name(name)[1]
+    return False
+
+
 def convert(pdf_path, place_mode="heredis", include_notes=True):
     """PDF de descendance -> (texte GEDCOM, statistiques, passages non reconnus)."""
     lines, footer = pdf_positioned_lines(pdf_path)
     title = next((t for _, t in lines if t.startswith("Descendants de")), None)
     tree = Tree(place_mode)
-    b = DescBuilder(tree, include_notes)
+    free = detect_free_names(lines)
+    b = DescBuilder(tree, include_notes, free)
     started = False
     for indent, t in lines:
         if not started:

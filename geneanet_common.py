@@ -122,6 +122,8 @@ def fr_date_to_ged(txt):
     if not txt:
         return None
     t = txt.strip()
+    if t.startswith("(") and t.endswith(")"):
+        return t
     m = re.match(rf"^entre ({SIMPLE_DATE}) et ({SIMPLE_DATE})$", t)
     if m:
         a, b = simple_date(m.group(1)), simple_date(m.group(2))
@@ -192,7 +194,8 @@ def convert_place(p, mode):
     if mode == "geneanet":
         return p
     parts = [x.strip() for x in p.split(",")]
-    if len(parts) == 5:
+    if len(parts) == 5 and (parts[1] == "" or re.match(r"^[A-Z0-9][A-Z0-9 \-]{1,9}$", parts[1])
+                            and re.search(r"\d", parts[1])):
         town, code, dept, region, country = parts
         sub = ""
         if " - " in town:
@@ -374,9 +377,10 @@ class Tree:
 # ---------------------------------------------------------------------------
 
 SURNAME_TOKEN = re.compile(r"^[A-ZÀ-Ý?][A-ZÀ-Ý'?\-]*$")
-EVENT_KW = re.compile(r"(?:(?<=^)|(?<=[ ,]))(née|né|baptisée|baptisé|décédée|décédé|inhumée|inhumé)(?=[ ,.]|$)")
-EVT_TAG = {"né": "BIRT", "née": "BIRT", "baptisé": "BAPM", "baptisée": "BAPM",
-           "décédé": "DEAT", "décédée": "DEAT", "inhumé": "BURI", "inhumée": "BURI"}
+EVENT_KW = re.compile(r"(?:(?<=^)|(?<=[ ,]))(né\(e\)|née|né|baptisé\(e\)|baptisée|baptisé|décédé\(e\)|décédée|décédé|inhumé\(e\)|inhumée|inhumé)(?=[ ,.]|$)")
+EVT_TAG = {"né": "BIRT", "née": "BIRT", "né(e)": "BIRT", "baptisé": "BAPM", "baptisée": "BAPM",
+           "baptisé(e)": "BAPM", "décédé": "DEAT", "décédée": "DEAT", "décédé(e)": "DEAT",
+           "inhumé": "BURI", "inhumée": "BURI", "inhumé(e)": "BURI"}
 UNION_SPLIT = re.compile(r"\.\s+(?=(?:Mariée?|Relation|Avec)\b)")
 UNION_RE = re.compile(
     rf"^(?:(?P<kw>Mariée?|Relation)(?: \((?P<num>\d+)\))?(?: (?P<date>{DATE_RE_TXT}))?"
@@ -408,9 +412,62 @@ def sex_from_text(txt):
     return "U"
 
 
-def parse_core(text):
+NAME_PARTICLES = {"de", "du", "des", "d'", "la", "le", "les", "mc", "mac", "van", "von", "der",
+                  "den", "dit", "dite", "di", "da", "del", "della", "st", "ste", "saint", "sainte"}
+COUNTRIES = {
+    "france", "canada", "italie", "italy", "espagne", "spain", "belgique", "belgium", "suisse",
+    "switzerland", "allemagne", "germany", "angleterre", "england", "ecosse", "écosse",
+    "scotland", "irlande", "ireland", "pays de galles", "wales", "royaume-uni", "united kingdom",
+    "uk", "usa", "u.s.a.", "etats-unis", "états-unis", "united states",
+    "united states of america", "algerie", "algérie", "algeria", "maroc", "morocco", "tunisie",
+    "pologne", "poland", "russie", "russia", "pays-bas", "netherlands", "luxembourg",
+    "portugal", "autriche", "austria", "australie", "australia", "argentine", "argentina",
+    "bresil", "brésil", "brazil", "mexique", "mexico", "chili", "chile", "uruguay",
+    "nouvelle-zelande", "new zealand", "afrique du sud", "south africa", "hongrie", "hungary",
+    "roumanie", "romania", "grece", "grèce", "greece", "turquie", "turkey", "liban",
+    "lebanon", "egypte", "égypte", "egypt", "danemark", "denmark", "suede", "suède",
+    "sweden", "norvege", "norvège", "norway", "finlande", "finland", "ukraine", "lituanie",
+    "lithuania", "lettonie", "latvia", "tchequie", "tchéquie", "czech republic", "slovaquie",
+    "croatie", "serbie", "monaco", "andorre", "andorra", "madagascar", "senegal", "sénégal",
+    "vietnam", "viet nam", "indochine", "inde", "india", "chine", "china", "japon", "japan",
+}
+
+
+def split_name_free(name):
+    """Nom écrit sans capitales (« Marie Louise Baillargeon Dit Bocage ») :
+    le nom est le dernier mot, avec les particules qui le précèdent."""
+    toks = name.strip().split()
+    if len(toks) < 2:
+        return "", name.strip()
+    i = len(toks) - 1
+    while i > 1 and toks[i - 1].lower().strip(".") in NAME_PARTICLES:
+        i -= 1
+        if toks[i].lower() in ("dit", "dite") and i > 1:
+            i -= 1
+    return " ".join(toks[:i]), " ".join(toks[i:])
+
+
+def split_place_free(seg):
+    """Lieu en texte libre : jusqu'au pays s'il est reconnu (la suite est une profession),
+    sinon tout le segment."""
+    seg = seg.strip(" .,")
+    if not seg:
+        return None, ""
+    parts = [p.strip() for p in seg.split(",")]
+    idx = None
+    for k, p in enumerate(parts):
+        if p.lower().strip(" .") in COUNTRIES:
+            idx = k
+    if idx is not None and idx < len(parts) - 1:
+        return ", ".join(parts[:idx + 1]), ", ".join(parts[idx + 1:])
+    if not re.search(r"[A-ZÀ-Ý]", seg):          # tout en minuscules : profession
+        return None, seg
+    return seg, ""
+
+
+def parse_core(text, free_names=False):
     """Analyse « Nom, [titre ,] né …, décédé …, profession[, fils de …] ».
-    Retourne un dict."""
+    free_names : noms et lieux écrits librement (sans capitales). Retourne un dict."""
     res = {"given": "", "surname": "", "titles": [], "events": [], "occus": [],
            "parents": None, "voir": None, "sosa_parents": None, "sex": "U"}
     t = text.strip()
@@ -432,6 +489,8 @@ def parse_core(text):
     m = re.match(r"^([^,]+?)(?:,|$)(.*)$", t)
     name, rest = m.group(1).strip(), m.group(2).strip()
     res["given"], res["surname"] = split_name(name)
+    if free_names and not res["surname"]:
+        res["given"], res["surname"] = split_name_free(name)
     # titre / alias : « …, Abbé Joseph Pascal , né … »
     m = re.match(r"^([^,]+?) ,\s*(.*)$", rest)
     if m and not EVENT_KW.match(m.group(1)):
@@ -449,13 +508,18 @@ def parse_core(text):
             seg = rest[km.end():end].strip()
             seg = seg.rstrip(",").strip()
             tag = EVT_TAG[km.group(1)]
-            if res["sex"] == "U":
+            if res["sex"] == "U" and not km.group(1).endswith("(e)"):
                 res["sex"] = "F" if km.group(1).endswith("ée") else "M"
             date = place = None
             md = DATE_RE.match(seg)
             if md:
                 date = md.group(0)
                 seg = seg[md.end():]
+            else:
+                mp_ = re.match(r"^\(([^()]*\d{3,4}[^()]*)\)", seg)   # « (June 3, 1941) »
+                if mp_:
+                    date = "(" + mp_.group(1).strip() + ")"
+                    seg = seg[mp_.end():]
             seg = re.sub(r"\s*\(à l'âge [^)]*\)\s*", " ", seg).strip()
             seg = seg.lstrip(",").strip()
             leftover = ""
@@ -464,6 +528,8 @@ def parse_core(text):
                 if mp:
                     place = mp.group(1)
                     leftover = seg[mp.end():].strip(" ,")
+                elif free_names:
+                    place, leftover = split_place_free(seg)
                 else:
                     leftover = seg
             res["events"].append((tag, date, place))
