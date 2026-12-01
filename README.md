@@ -73,6 +73,15 @@ GEDCOM, ou envoyez-le directement à l'étape 2.
 - *Lieux* : au format Heredis (`Commune,CP,Département,Région,Pays,Subdivision`)
   ou tels qu'écrits par Geneanet.
 - Si la réponse à la question contredit le titre du PDF, la conversion est refusée.
+- Sont acceptés les exports PDF de Geneanet et les pages web d'un arbre Geneanet
+  imprimées en PDF depuis le navigateur ; les enfants cités par leur seul prénom
+  reçoivent le nom de leur père.
+- Les deux styles d'arbre Geneanet sont reconnus : noms en capitales (« Jean PASCAL ») ou
+  écrits librement (« Pierre Francois Michelin »), « dont : » sur sa propre ligne ou en fin
+  de ligne. Les « Personne masquée » sont conservées pour garder la structure.
+- Sexe : quand le PDF ne l'indique pas, il est déduit du prénom (liste intégrée et prénoms
+  du fichier dont le sexe est connu). Les prénoms épicènes (Claude, Dominique, Camille…)
+  restent sans sexe.
 
 **2. Comparer deux GEDCOM.** Le fichier A est le fichier principal. Les doublons
 proposés sont notés sur 100 d'après :
@@ -123,6 +132,7 @@ système sur lequel on travaille ; GitHub Actions fournit les trois.
 | `pdf_descendance.py` | conversion d'une descendance |
 | `geneanet_common.py` | lecture du PDF (PyMuPDF), dates, lieux, écriture GEDCOM |
 | `gedcom_tools.py` | lecture GEDCOM, recherche des doublons, fusion |
+| `prenoms.py` | déduction du sexe d'après le prénom |
 | `genealogie.spec` | recette PyInstaller |
 | `.github/workflows/build.yml` | compilation automatique sur GitHub |
 

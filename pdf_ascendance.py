@@ -6,6 +6,7 @@ pdf_ascendance.py — convertit un export PDF Geneanet « Ascendants de … »
 
 import re
 
+from prenoms import infer_sexes
 from geneanet_common import (
     DATE_RE_TXT, UNION_RE, UNION_SPLIT, Tree, build_gedcom, convert_place,
     fr_date_to_ged, join_lines, parse_core, pdf_to_lines, short_dates, split_name,
@@ -443,8 +444,9 @@ def convert(pdf_path, place_mode="heredis"):
                          "ascendance Geneanet, ou sa mise en page n'est pas reconnue.")
     tree = Tree(place_mode)
     b = build(blocks, tree)
+    sexes = infer_sexes(tree)
     ged = build_gedcom(tree, title, footer, place_mode)
     stats = {"individus": len(tree.persons),
              "familles": len([f for f in tree.families if f.husb or f.wife]),
-             "sources": len(tree.sources), "titre": title or ""}
+             "sources": len(tree.sources), "titre": title or "", "sexes_deduits": sexes}
     return ged, stats, b.unknown

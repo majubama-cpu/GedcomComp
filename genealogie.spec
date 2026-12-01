@@ -29,7 +29,7 @@ if sys.platform == "darwin":
         bundle_identifier="fr.genealogie.gedcom",
         info_plist={
             "CFBundleDisplayName": "Généalogie GEDCOM",
-            "CFBundleShortVersionString": "1.1",
+            "CFBundleShortVersionString": "1.3",
             "NSHighResolutionCapable": True,
             # application « d'arrière-plan » : elle ouvre le navigateur et ne garde pas
             # d'icône dans le Dock ; on la quitte avec le bouton « Quitter » de la page.

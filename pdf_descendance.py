@@ -16,9 +16,12 @@ Structure reconnue (chaque génération est décalée vers la droite) :
 """
 
 import re
+from difflib import SequenceMatcher
 
+from prenoms import infer_sexes, is_first_name
+from gedcom_tools import phon
 from geneanet_common import (
-    UNION_RE, Tree, build_gedcom, convert_place, fr_date_to_ged, join_lines, parse_core,
+    NAME_PARTICLES, UNION_RE, Tree, build_gedcom, norm, convert_place, fr_date_to_ged, join_lines, parse_core,
     pdf_positioned_lines, split_name,
 )
 
@@ -26,7 +29,7 @@ PERSON_TAIL = re.compile(r"^(?:\.?$|,\s(?:née?|né\(e\)|décédée?|décédé\(
 UNION_START = re.compile(r"^(?:Mariée?|Relation|Avec)\b")
 DONT_RE = re.compile(r"^\.\.\. dont ?:")
 FAMNOTE_RE = re.compile(r"^\((?:témoins?\s*:|https?://)")
-NOT_PERSON = re.compile(r"^(?:Mariée?|Relation|Avec|Note|Sources?|Témoin|Mentionnée?|Déclarant)\b")
+NOT_PERSON = re.compile(r"^(?:Mariée?|Relation|Avec|Note|Sources?|Témoin|Mentionnée?|Déclarant|Total)\b")
 TIMELINE_RE = re.compile(
     r"^((?:vers |avant |après |en )?(?:\d{1,2}(?:er)? [a-zéû]+ )?\d{4}) : ([A-Za-zÀ-ÿ ]+?)"
     r"(?: \(avec [^)]*\))?(?: - (.+))?$")
@@ -60,10 +63,15 @@ def person_start_strength(t, free=False):
     if not free:
         return 0
     toks = name.split()
-    if len(toks) < 2 or not all(FREE_TOKEN.match(x) for x in toks) or re.search(r"\d", name):
+    if re.search(r"\d", name):
         return 0
     if STRONG_TAIL.match(tail):
-        return 2
+        # « Marie, née le … », « Cécile grenier, née … », « (Ondoyé), né(e) … »
+        if re.match(r"^[A-ZÀ-Ý(?]", name) and all(re.match(r"^[\w'’().?\-\"“”]+$", x) for x in toks):
+            return 2
+        return 0
+    if len(toks) < 2 or not all(FREE_TOKEN.match(x) for x in toks):
+        return 0
     if re.match(r"^\.?$", tail) or re.match(r"^,\s[^,]+ ,\s", tail):
         return 1
     return 0
@@ -130,8 +138,14 @@ class DescBuilder:
             self.close_open()
             return
         strength = person_start_strength(t, self.free)
-        if strength == 1 and not self.open_complete():
-            strength = 0                       # « Nova Scotia. » : suite de la phrase
+        if strength and not self.open_complete():
+            if strength == 1:
+                strength = 0                   # « Nova Scotia. » : suite de la phrase
+            elif self.free:
+                first = re.match(r"^([^,]+?)(?=,\s)", t)
+                word = first.group(1).strip().split() if first else []
+                if not word or not is_first_name(word[0]):
+                    strength = 0               # « Canada, inhumée … », « United States, … »
         is_start = (DONT_END_RE.search(t) and t.startswith("...")) or DONT_RE.match(t) \
             or UNION_START.match(t) or FAMNOTE_RE.match(t) or strength \
             or t.startswith("Note") or t.startswith("Sources")
@@ -231,12 +245,46 @@ class DescBuilder:
         return {"given": "Personne masquée", "surname": "", "titles": [], "events": [],
                 "occus": [], "parents": None, "voir": None, "sosa_parents": None, "sex": sex}
 
+    def fix_child_name(self, core, parent):
+        """Enfant écrit sans nom (« Marie », « Euchariste Evariste ») : il prend le nom du père
+        (à défaut de la mère). Si le nom du père figure dans le nom (« Marie Rivard-Loranger »,
+        « Marie Olivine Tousignant Dit Lapointe »), le découpage se fait à cet endroit."""
+        fam = parent.fam
+        if fam is None:
+            return
+        father = fam.husb if fam.husb is not None and fam.husb.given != "Personne masquée" else None
+        family_name = father.surname if father else (fam.wife.surname if fam.wife else "")
+        name = re.sub(r"\s+", " ", core.get("name", "")).strip()
+        if not name or not family_name or split_name(name)[1]:
+            return                                  # NOM en capitales : déjà découpé
+        toks = name.split()
+        fam_parts = [x for x in re.split(r"[\s\-]+", family_name) if len(x) > 2]
+        fam_keys = {phon(x) for x in fam_parts}
+
+        def close(word):                  # même nom, à l'orthographe près (Rumbolt / Rumboldt)
+            return phon(word) in fam_keys or any(
+                SequenceMatcher(None, norm(word), norm(f)).ratio() >= 0.8 for f in fam_parts)
+
+        for j in range(1, len(toks)):
+            parts = [x for x in re.split(r"-", toks[j].strip("()\"“”")) if x]
+            if any(close(p) for p in parts):
+                while j > 1 and toks[j - 1].lower().strip(".") in NAME_PARTICLES:
+                    j -= 1                     # « Mc Lean », « de La Fontaine »
+                core["given"], core["surname"] = " ".join(toks[:j]), " ".join(toks[j:])
+                return
+        if father is None and len(toks) > 1 and not is_first_name(toks[-1]):
+            return                     # père inconnu : on garde le nom écrit (« Henri Lebine Maillet »)
+        core["given"], core["surname"] = name, family_name
+
     def add_person(self, indent, text, parent):
         if MASKED_RE.match(text):
             p = self.make_person(self.masked_core())
             p.text_notes.append("Personne masquée sur Geneanet (personne vivante ou protégée).")
         else:
-            p = self.make_person(parse_core(text, self.free))
+            core = parse_core(text, self.free)
+            if self.free and parent is not None:
+                self.fix_child_name(core, parent)
+            p = self.make_person(core)
         ctx = Ctx(indent, p)
         if parent is not None and parent.fam is not None:
             self.t.add_child(parent.fam, p)
@@ -252,7 +300,10 @@ class DescBuilder:
         kw = m.group("kw")
         if person.sex == "U" and kw in ("Marié", "Mariée"):
             person.sex = "F" if kw == "Mariée" else "M"
-        if MASKED_RE.match(m.group("spouse").strip()):
+        if re.match(r"^(?:X|\?)(?: (?:X|\?))?\.?$", m.group("spouse").strip()):
+            sp_core = {"given": "", "surname": "", "events": [], "sex": "U", "titles": [],
+                       "occus": [], "parents": None}
+        elif MASKED_RE.match(m.group("spouse").strip()):
             sp_core = self.masked_core()
         else:
             sp_core = parse_core(m.group("spouse"), self.free)
@@ -382,11 +433,12 @@ def convert(pdf_path, place_mode="heredis", include_notes=True):
             started = True
         b.feed(indent, t)
     b.finish()
+    sexes = infer_sexes(tree)
     if not tree.persons:
         raise ValueError("Aucun individu trouvé : ce PDF n'est pas une descendance Geneanet, "
                          "ou sa mise en page n'est pas reconnue.")
     ged = build_gedcom(tree, title, footer, place_mode)
     stats = {"individus": len(tree.persons),
              "familles": len([f for f in tree.families if f.husb or f.wife]),
-             "sources": len(tree.sources), "titre": title or ""}
+             "sources": len(tree.sources), "titre": title or "", "sexes_deduits": sexes}
     return ged, stats, b.unknown

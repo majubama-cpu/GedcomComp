@@ -79,7 +79,8 @@
 <header style="display:flex;align-items:flex-start;gap:16px">
   <div style="flex:1">
     <h1>Geneanet PDF → GEDCOM · comparaison et fusion</h1>
-    <p>Tout est traité sur votre ordinateur ; aucun fichier n'est envoyé sur Internet.</p>
+    <p>Tout est traité sur votre ordinateur ; aucun fichier n'est envoyé sur Internet.
+       <span id="version" class="note"></span></p>
   </div>
   <button class="ghost" id="btnQuit" style="margin-top:6px">Quitter</button>
 </header>
@@ -216,6 +217,8 @@ async function api(path, body) {
   return data;
 }
 
+fetch("/api/status").then(r => r.json()).then(s => { $("version").textContent = "· version " + s.version; }).catch(() => {});
+
 // ---- signe de vie (la version compilée s'arrête quelques minutes après la fermeture de l'onglet)
 setInterval(() => fetch("/api/ping", { method: "POST", body: "{}" }).catch(() => {}), 20000);
 $("btnQuit").addEventListener("click", async () => {
@@ -257,6 +260,7 @@ $("btnConvert").addEventListener("click", async () => {
         <div class="stat"><b>${s.individus}</b><span>individus</span></div>
         <div class="stat"><b>${s.familles}</b><span>familles</span></div>
         <div class="stat"><b>${s.sources}</b><span>sources</span></div>
+        <div class="stat"><b>${s.sexes_deduits ?? 0}</b><span>sexes déduits du prénom</span></div>
       </div>
       <div class="actions">
         <button id="dlConv">Télécharger ${esc(data.filename)}</button>

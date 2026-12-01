@@ -93,11 +93,16 @@ MONTHS = {
     "mai": "MAY", "juin": "JUN", "juillet": "JUL", "août": "AUG", "aout": "AUG",
     "septembre": "SEP", "octobre": "OCT", "novembre": "NOV", "décembre": "DEC",
     "decembre": "DEC",
+    # abréviations (pages web Geneanet : « 8 févr 1796 »)
+    "janv.": "JAN", "janv": "JAN", "févr.": "FEB", "févr": "FEB", "fevr": "FEB",
+    "avr.": "APR", "avr": "APR", "juil.": "JUL", "juil": "JUL", "sept.": "SEP",
+    "sept": "SEP", "oct.": "OCT", "oct": "OCT", "nov.": "NOV", "nov": "NOV",
+    "déc.": "DEC", "déc": "DEC", "dec": "DEC",
 }
-MONTH_ALT = "|".join(sorted(MONTHS, key=len, reverse=True))
+MONTH_ALT = "|".join(re.escape(m) for m in sorted(MONTHS, key=len, reverse=True))
 SIMPLE_DATE = rf"(?:le )?(?:\d{{1,2}}(?:er)? )?(?:(?:{MONTH_ALT}) )?\d{{3,4}}"
 DATE_RE_TXT = (rf"(?:entre {SIMPLE_DATE} et {SIMPLE_DATE}"
-               rf"|(?:vers|avant|après|en|le|peut-être en) {SIMPLE_DATE}"
+               rf"|(?:vers|avant|après|en|le|peut-être en|peut-être le|peut-être) {SIMPLE_DATE}"
                rf"|le \d{{1,2}}(?:er)? (?:{MONTH_ALT}) \d{{3,4}})")
 DATE_RE = re.compile(DATE_RE_TXT)
 
@@ -123,20 +128,24 @@ def fr_date_to_ged(txt):
         return None
     t = txt.strip()
     if t.startswith("(") and t.endswith(")"):
-        return t
+        inner = fr_date_to_ged(t[1:-1].strip())       # « (8 févr 1796) »
+        return inner if inner and not inner.startswith("(") else t
     m = re.match(rf"^entre ({SIMPLE_DATE}) et ({SIMPLE_DATE})$", t)
     if m:
         a, b = simple_date(m.group(1)), simple_date(m.group(2))
         if a and b:
             return f"BET {a} AND {b}"
-    m = re.match(r"^(vers|avant|après|en|le|peut-être en) (.+)$", t)
+    m = re.match(r"^(vers|avant|après|en|le|peut-être en|peut-être le|peut-être) (.+)$", t)
     if m:
         q, rest = m.groups()
         d = simple_date(rest)
         if d:
-            prefix = {"vers": "ABT ", "avant": "BEF ", "après": "AFT ",
-                      "en": "", "le": "", "peut-être en": "EST "}[q]
+            prefix = {"vers": "ABT ", "avant": "BEF ", "après": "AFT ", "en": "", "le": "",
+                      "peut-être en": "EST ", "peut-être le": "EST ", "peut-être": "EST "}[q]
             return prefix + d
+    d = simple_date(t)                                  # « 8 févr 1796 »
+    if d:
+        return d
     return f"({t})"
 
 
@@ -383,7 +392,8 @@ EVT_TAG = {"né": "BIRT", "née": "BIRT", "né(e)": "BIRT", "baptisé": "BAPM", 
            "inhumé": "BURI", "inhumée": "BURI", "inhumé(e)": "BURI"}
 UNION_SPLIT = re.compile(r"\.\s+(?=(?:Mariée?|Relation|Avec)\b)")
 UNION_RE = re.compile(
-    rf"^(?:(?P<kw>Mariée?|Relation)(?: \((?P<num>\d+)\))?(?: (?P<date>{DATE_RE_TXT}))?"
+    rf"^(?:(?P<kw>Mariée?|Relation)(?: \((?P<num>\d+)\))?"
+    rf"(?: (?P<date>{DATE_RE_TXT}|\([^)]*\d{{3,4}}[^)]*\)))?"
     rf"(?:, (?P<place>.+?))?,? avec|Avec) (?P<spouse>.+)$")
 
 
@@ -488,6 +498,7 @@ def parse_core(text, free_names=False):
     # nom
     m = re.match(r"^([^,]+?)(?:,|$)(.*)$", t)
     name, rest = m.group(1).strip(), m.group(2).strip()
+    res["name"] = name
     res["given"], res["surname"] = split_name(name)
     if free_names and not res["surname"]:
         res["given"], res["surname"] = split_name_free(name)

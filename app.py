@@ -35,7 +35,7 @@ import pdf_ascendance        # noqa: E402
 import pdf_descendance       # noqa: E402
 from geneanet_common import pdf_to_lines   # noqa: E402
 
-VERSION = "1.1"
+VERSION = "1.3"
 APP_ID = "genealogie-gedcom"
 IDLE_LIMIT = int(os.environ.get("GENEA_IDLE", "300"))   # secondes sans signe de vie de la page avant arrêt
 ACTIVITY = {"last": time.time(), "busy": 0}
