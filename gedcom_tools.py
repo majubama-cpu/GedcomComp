@@ -17,6 +17,8 @@ Toutes les balises, y compris propriétaires (Heredis : _FNA, _SEC, _QUAL…), s
 
 import copy
 import re
+
+from calendrier import gregorian_equivalent
 import unicodedata
 from collections import defaultdict
 
@@ -185,7 +187,7 @@ def date_interval(d):
     """Intervalle d'années plausible : 'AFT 1906' -> (1906, 9999), 'ABT 1743' -> (1740, 1746)."""
     if not d:
         return None
-    t = d.upper().strip()
+    t = gregorian_equivalent(d).upper().strip()
     ys = [int(y) for y in re.findall(r"\b(\d{3,4})\b", t)]
     if not ys:
         return None
@@ -204,7 +206,7 @@ def parse_date(d):
     """-> (année ou None, (a, m, j) si date exacte sans qualificatif, sinon None)."""
     if not d:
         return None, None
-    t = d.upper().strip()
+    t = gregorian_equivalent(d).upper().strip()
     qual = bool(re.match(r"^(ABT|CAL|EST|BEF|AFT|BET|FROM|TO|INT)\b", t)) or t.startswith("(")
     m = re.search(r"\b(\d{3,4})\b", t)
     year = int(m.group(1)) if m else None

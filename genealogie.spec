@@ -7,8 +7,8 @@ NAME = "Genealogie-GEDCOM"
 a = Analysis(
     ["app.py"],
     pathex=[],
-    datas=[("static", "static")],
-    hiddenimports=["pymupdf"],
+    datas=[("static", "static"), ("data", "data")],
+    hiddenimports=["pymupdf", "pdf_arbre", "pdf_arbre_lines", "lieux", "calendrier", "chronologie", "prenoms"],
     excludes=["tkinter", "matplotlib", "numpy", "PIL", "scipy", "pandas", "lxml",
               "fontTools", "yaml", "python_calamine", "chardet", "charset_normalizer"],
 )
@@ -29,7 +29,7 @@ if sys.platform == "darwin":
         bundle_identifier="fr.genealogie.gedcom",
         info_plist={
             "CFBundleDisplayName": "Généalogie GEDCOM",
-            "CFBundleShortVersionString": "1.3",
+            "CFBundleShortVersionString": "1.5",
             "NSHighResolutionCapable": True,
             # application « d'arrière-plan » : elle ouvre le navigateur et ne garde pas
             # d'icône dans le Dock ; on la quitte avec le bouton « Quitter » de la page.

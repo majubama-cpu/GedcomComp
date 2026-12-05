@@ -31,11 +31,12 @@ FROZEN = getattr(sys, "frozen", False)
 sys.path.insert(0, HERE)
 
 import gedcom_tools          # noqa: E402
+import pdf_arbre
 import pdf_ascendance        # noqa: E402
 import pdf_descendance       # noqa: E402
 from geneanet_common import pdf_to_lines   # noqa: E402
 
-VERSION = "1.3"
+VERSION = "1.5"
 APP_ID = "genealogie-gedcom"
 IDLE_LIMIT = int(os.environ.get("GENEA_IDLE", "300"))   # secondes sans signe de vie de la page avant arrêt
 ACTIVITY = {"last": time.time(), "busy": 0}
@@ -71,8 +72,13 @@ def api_convert(data):
         if detected and detected != kind:
             raise ValueError(f"Le titre du PDF indique une {detected}, alors que vous avez "
                              f"répondu « {kind} ». Vérifiez votre réponse à la question.")
-        if kind == "ascendance":
-            ged, stats, unknown = pdf_ascendance.convert(path, lieux)
+        if kind == "ascendance" and pdf_arbre.detect(path):
+            # page « Arbre » détaillée (chronologie, sources et actes complets)
+            ged, stats, unknown = pdf_arbre.convert(
+                path, lieux, include_notes=bool(data.get("notes", True)))
+        elif kind == "ascendance":
+            ged, stats, unknown = pdf_ascendance.convert(
+                path, lieux, include_notes=bool(data.get("notes", True)))
         else:
             ged, stats, unknown = pdf_descendance.convert(
                 path, lieux, include_notes=bool(data.get("notes", True)))

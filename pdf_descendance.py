@@ -19,19 +19,20 @@ import re
 from difflib import SequenceMatcher
 
 from prenoms import infer_sexes, is_first_name
+from chronologie import apply_timeline
 from gedcom_tools import phon
 from geneanet_common import (
-    NAME_PARTICLES, UNION_RE, Tree, build_gedcom, norm, convert_place, fr_date_to_ged, join_lines, parse_core,
+    NAME_PARTICLES, UNION_RE, add_citation, Tree, apply_union_event, build_gedcom, expand_source_pieces, norm, convert_place, fr_date_to_ged, join_lines, parse_core,
     pdf_positioned_lines, split_name,
 )
 
 PERSON_TAIL = re.compile(r"^(?:\.?$|,\s(?:née?|né\(e\)|décédée?|décédé\(e\)|baptisée?|baptisé\(e\)|inhumée?|inhumé\(e\))(?:\b|(?<=\))|$)|,\s[^,]+ ,\s)")
-UNION_START = re.compile(r"^(?:Mariée?|Relation|Avec)\b")
+UNION_START = re.compile(r"^(?:Mariée?|Relation|Avec|Contrat de mariage)\b")
 DONT_RE = re.compile(r"^\.\.\. dont ?:")
 FAMNOTE_RE = re.compile(r"^\((?:témoins?\s*:|https?://)")
 NOT_PERSON = re.compile(r"^(?:Mariée?|Relation|Avec|Note|Sources?|Témoin|Mentionnée?|Déclarant|Total)\b")
 TIMELINE_RE = re.compile(
-    r"^((?:vers |avant |après |en )?(?:\d{1,2}(?:er)? [a-zéû]+ )?\d{4}) : ([A-Za-zÀ-ÿ ]+?)"
+    r"^((?:vers |avant |après |en )?(?:\d{1,2}(?:er)? [a-zéèêûôîç]+ )?\d{4}) : ([A-Za-zÀ-ÿ ]+?)"
     r"(?: \(avec [^)]*\))?(?: - (.+))?$")
 SRC_KEY = r"(?:naissance|baptême|décès|inhumation|union(?: \d+)?|profession|personne|famille)"
 SRC_HEAD = re.compile(rf"(?:^|,\s+)((?:{SRC_KEY})(?:,\s*{SRC_KEY})*):\s*")
@@ -70,6 +71,8 @@ def person_start_strength(t, free=False):
         if re.match(r"^[A-ZÀ-Ý(?]", name) and all(re.match(r"^[\w'’().?\-\"“”]+$", x) for x in toks):
             return 2
         return 0
+    if len(toks) == 1 and is_first_name(toks[0]) and re.match(r"^\.?$", tail):
+        return 1                               # « Arthur. » : enfant cité par son seul prénom
     if len(toks) < 2 or not all(FREE_TOKEN.match(x) for x in toks):
         return 0
     if re.match(r"^\.?$", tail) or re.match(r"^,\s[^,]+ ,\s", tail):
@@ -83,7 +86,7 @@ def is_person_start(t, free=False):
 
 def timeline_date(s):
     s = s.strip()
-    if re.match(r"^\d{1,2}(?:er)? [a-zéû]+ \d{4}$", s):
+    if re.match(r"^\d{1,2}(?:er)? [a-zéèêûôîç]+ \d{4}$", s):
         return fr_date_to_ged("le " + s)
     if re.match(r"^\d{4}$", s):
         return s
@@ -228,6 +231,7 @@ class DescBuilder:
         p.sex = core["sex"] if core["sex"] != "U" else sex_default
         p.titles = list(core["titles"])
         p.occus = list(core["occus"])
+        p.nicks = list(core.get("nicks", []))
         for tag, date, place in core["events"]:
             ev = p.event(tag)
             if date and not ev["date"]:
@@ -320,12 +324,7 @@ class DescBuilder:
         else:
             fam = self.t.family(person if person.sex != "F" else None,
                                 person if person.sex == "F" else None, create=True)
-        fam.kind = fam.kind or ("MARR" if kw and kw.startswith("Mari") else
-                                "REL" if kw == "Relation" else None)
-        if m.group("date") and not fam.date:
-            fam.date = fr_date_to_ged(m.group("date"))
-        if m.group("place") and not fam.place:
-            fam.place = convert_place(m.group("place"), self.t.place_mode)
+        apply_union_event(fam, kw, m.group("date"), m.group("place"), self.t.place_mode)
         ctx.fam = fam
         ctx.unions.append(fam)
         ctx.dont = False
@@ -357,12 +356,8 @@ class DescBuilder:
                 if not l:
                     continue
             clean.append(l)
-            m = TIMELINE_RE.match(l)
-            if m and m.group(2).strip() == "Résidence":
-                place = m.group(3)
-                person.extra_events.append(
-                    ("RESI", timeline_date(m.group(1)),
-                     convert_place(place, self.t.place_mode) if place else None, None))
+        # chronologie -> événements sourcés ; le reste reste en note
+        clean = apply_timeline(self.t, person, clean)
         if clean and self.include_notes:
             note = "\n".join(clean).strip()
             if note and note not in person.text_notes:
@@ -381,17 +376,18 @@ class DescBuilder:
                 pieces = [x.strip(" ,\n") for x in
                           re.split(r"\n-\s+(?=\d{4} \S|Geneanet\b|&)", body) if x.strip(" ,\n")]
                 for piece in pieces:
-                    self.cite(person, info, h.group(1), self.t.source(piece))
+                    for sub in expand_source_pieces(piece):
+                        self.cite(person, info, h.group(1), sub)
 
-    def cite(self, person, info, keys, sid):
+    def cite(self, person, info, keys, piece):
         for k in re.split(r",\s*", keys):
             k = k.strip()
             if k in ("naissance", "baptême", "décès", "inhumation"):
-                tag = {"naissance": "BIRT", "baptême": "BAPM", "décès": "DEAT",
+                tag = {"naissance": "BIRT", "baptême": "CHR", "décès": "DEAT",
                        "inhumation": "BURI"}[k]
-                lst = person.event(tag)["sources"]
-                if sid not in lst:
-                    lst.append(sid)
+                ev = person.event(tag)
+                cit, _ = self.t.citation(piece, tag, ev["date"], ev["place"])
+                add_citation(ev["sources"], cit)
             elif k.startswith("union"):
                 m = re.match(r"union(?: (\d+))?", k)
                 n = int(m.group(1)) if m.group(1) else 1
@@ -400,10 +396,13 @@ class DescBuilder:
                 else:
                     unions = info[1].unions
                     fam = unions[n - 1] if 0 < n <= len(unions) else (unions[0] if unions else None)
-                if fam is not None and sid not in fam.sources:
-                    fam.sources.append(sid)
-            elif ("SRC", sid) not in person.notes:
-                person.notes.append(("SRC", sid))
+                if fam is not None:
+                    cit, _ = self.t.citation(piece, "MARR", fam.date, fam.place)
+                    add_citation(fam.sources, cit)
+            else:
+                cit, _ = self.t.citation(piece, None, None, None)
+                if cit is not None and ("SRC", cit) not in person.notes:
+                    person.notes.append(("SRC", cit))
 
 
 def detect_free_names(lines):
@@ -440,5 +439,5 @@ def convert(pdf_path, place_mode="heredis", include_notes=True):
     ged = build_gedcom(tree, title, footer, place_mode)
     stats = {"individus": len(tree.persons),
              "familles": len([f for f in tree.families if f.husb or f.wife]),
-             "sources": len(tree.sources), "titre": title or "", "sexes_deduits": sexes}
+             "sources": len(tree.sources) + len(tree.source_records), "titre": title or "", "sexes_deduits": sexes}
     return ged, stats, b.unknown

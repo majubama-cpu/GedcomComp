@@ -74,8 +74,12 @@ GEDCOM, ou envoyez-le directement à l'étape 2.
   ou tels qu'écrits par Geneanet.
 - Si la réponse à la question contredit le titre du PDF, la conversion est refusée.
 - Sont acceptés les exports PDF de Geneanet et les pages web d'un arbre Geneanet
-  imprimées en PDF depuis le navigateur ; les enfants cités par leur seul prénom
-  reçoivent le nom de leur père.
+  imprimées en PDF depuis le navigateur (ascendance comme descendance) ; les enfants
+  cités par leur seul prénom reçoivent le nom de leur père. Un PDF qui ne contient que
+  des images des pages (réimprimé) est refusé avec un message explicite.
+- Les notes (chronologies, témoins, parrains…) deviennent des notes de l'individu ;
+  les contrats de mariage deviennent des événements MARC ; les dates du calendrier
+  républicain suivies de leur équivalent grégorien sont converties.
 - Les deux styles d'arbre Geneanet sont reconnus : noms en capitales (« Jean PASCAL ») ou
   écrits librement (« Pierre Francois Michelin »), « dont : » sur sa propre ligne ou en fin
   de ligne. Les « Personne masquée » sont conservées pour garder la structure.
@@ -130,6 +134,11 @@ système sur lequel on travaille ; GitHub Actions fournit les trois.
 | `static/index.html` | interface |
 | `pdf_ascendance.py` | conversion d'une ascendance |
 | `pdf_descendance.py` | conversion d'une descendance |
+| `pdf_arbre.py`, `pdf_arbre_lines.py` | conversion des pages « Arbre » à sources structurées (Titre - Type - Dépôt – Cote – Support) |
+| `chronologie.py` | chronologie des fiches → événements sourcés, contrats de mariage |
+| `lieux.py` | code postal, département, région et coordonnées des communes françaises |
+| `calendrier.py` | équivalent grégorien des dates républicaines (calculs seulement) |
+| `data/` | communes et départements (fonctionne hors connexion) |
 | `geneanet_common.py` | lecture du PDF (PyMuPDF), dates, lieux, écriture GEDCOM |
 | `gedcom_tools.py` | lecture GEDCOM, recherche des doublons, fusion |
 | `prenoms.py` | déduction du sexe d'après le prénom |
@@ -139,10 +148,28 @@ système sur lequel on travaille ; GitHub Actions fournit les trois.
 Le `.gitignore` exclut les fichiers `.ged` et `.pdf`, pour ne pas publier de
 données généalogiques par mégarde.
 
+## Nouveautés de la version 1.5
+
+- Pages « Arbre » Geneanet avec sources Heredis structurées (dépôt, cote, support, notes et témoins).
+- Lieux complétés : `Commune,Code postal,Département,Région,PAYS,Subdivision`, avec latitude et longitude.
+- Dates républicaines conservées dans leur calendrier (`@#DFRENCH R@ 6 VENT 13`).
+- Références d'archives (« AD 43 - … », « Cote … Page … ») : source « Registres paroissiaux / d'état civil de <commune> », référence et lien en PAGE, dépôt « AD xx ».
+- Contrats de mariage notariés : événement MARC, notaire en subdivision du lieu.
+- Nobles : nom en majuscules avec particules, titres (italique) en TITL.
+- Parents « ? ? » et « Personne masquée » non créés ; fratrie germaine conservée avec un père « ? » portant le nom des enfants.
+- Événements vides supprimés.
+
+## Données embarquées et licences
+
+- Communes, codes postaux, départements, régions : « Découpage administratif » d'Etalab
+  (paquet @etalab/decoupage-administratif), Licence Ouverte 2.0.
+- Coordonnées (centre des communes, anciens noms) : calculées à partir de
+  gregoiredavid/france-geojson, dérivé des données IGN / Etalab (Licence Ouverte).
+
 ## Limites
 
-- Seuls les exports Geneanet « Ascendants de » et « Descendants de » sont reconnus,
-  dans leur mise en page actuelle.
+- Sont reconnus les exports Geneanet « Ascendants de » et « Descendants de », les pages
+  « Arbre » imprimées depuis le navigateur, dans leur mise en page actuelle.
 - GEDCOM en UTF-8 recommandé : l'ANSI est lu, mais l'ANSEL peut abîmer les accents.
 - La comparaison ne cherche pas les doublons à l'intérieur d'un même fichier.
 - PyMuPDF est distribué sous licence AGPL : si l'application est publiée, son

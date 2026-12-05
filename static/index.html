@@ -110,7 +110,7 @@
       <label class="choice"><input type="radio" name="lieux" value="geneanet"> Texte Geneanet d'origine</label>
     </div>
     <div class="field" id="notesBox">
-      <label class="t">Descendance</label>
+      <label class="t">Notes</label>
       <label class="choice"><input type="checkbox" id="notes" checked> Importer les notes (chronologies, témoins…)</label>
     </div>
   </div>
@@ -232,7 +232,6 @@ function updateConvertButton() {
   const kind = document.querySelector("input[name=kind]:checked");
   $("btnConvert").disabled = !(state.pdf && kind);
   $("convertHint").textContent = !state.pdf ? "Choisissez un PDF." : (!kind ? "Répondez à la question : ascendance ou descendance ?" : "");
-  $("notesBox").style.opacity = (kind && kind.value === "descendance") ? 1 : .45;
 }
 $("pdf").addEventListener("change", (e) => {
   state.pdf = e.target.files[0] || null;
