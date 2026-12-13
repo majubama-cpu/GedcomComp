@@ -203,7 +203,12 @@ function textToB64(text) {
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(bin);
 }
-function download(text, name) {
+async function download(text, name) {
+  if (window.pywebview && window.pywebview.api) {     // fenêtre de l'application
+    const r = await window.pywebview.api.save_file(text, name);
+    if (r && r.ok) alert("Fichier enregistré :\n" + r.path);
+    return;
+  }
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob); a.download = name;
@@ -224,6 +229,7 @@ setInterval(() => fetch("/api/ping", { method: "POST", body: "{}" }).catch(() =>
 $("btnQuit").addEventListener("click", async () => {
   if (!confirm("Arrêter l'application ? Pensez à télécharger vos fichiers avant.")) return;
   try { await fetch("/api/quit", { method: "POST", body: "{}" }); } catch (e) {}
+  if (window.pywebview) return;                        // la fenêtre se ferme toute seule
   document.body.innerHTML = `<main><div class="card"><h2>Application arrêtée</h2><p class="sub">Vous pouvez fermer cet onglet. Relancez l'application pour l'utiliser à nouveau.</p></div></main>`;
 });
 
