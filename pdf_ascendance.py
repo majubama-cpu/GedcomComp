@@ -210,6 +210,9 @@ class Builder:
         for nk in core.get("nicks", []):
             if nk not in getattr(p, "nicks", []):
                 p.nicks = getattr(p, "nicks", []) + [nk]
+        for al in core.get("alt_surnames", []):
+            if al not in getattr(p, "alt_surnames", []):
+                p.alt_surnames = getattr(p, "alt_surnames", []) + [al]
         for o in core["occus"]:
             if o not in p.occus:
                 p.occus.append(o)

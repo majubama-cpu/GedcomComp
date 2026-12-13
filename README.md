@@ -150,6 +150,10 @@ données généalogiques par mégarde.
 
 ## Nouveautés de la version 1.5
 
+- L'application s'ouvre dans sa propre fenêtre (plus besoin du navigateur) ; les fichiers
+  produits s'enregistrent avec la boîte « Enregistrer sous ». Pour l'ancien fonctionnement
+  dans le navigateur : lancer `app.py --navigateur`.
+
 - Pages « Arbre » Geneanet avec sources Heredis structurées (dépôt, cote, support, notes et témoins).
 - Lieux complétés : `Commune,Code postal,Département,Région,PAYS,Subdivision`, avec latitude et longitude.
 - Dates républicaines conservées dans leur calendrier (`@#DFRENCH R@ 6 VENT 13`).

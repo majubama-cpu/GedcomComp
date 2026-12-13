@@ -422,12 +422,33 @@ def _split_place(p):
         before, after = parts[:ci], parts[ci + 1:] + ([extra] if extra else [])
         town, sub = _town_sub(before[0])
         others = before[1:]
+        try:
+            import lieux
+            if not others and lieux.key(town) in lieux.db().regions:
+                return "", "", "", town, country, ", ".join(after)    # région seule
+            if not others and lieux.key(town) in lieux.db().dep_by_key:
+                return "", "", town, "", country, ", ".join(after)    # département seul
+        except Exception:
+            pass
         code = next((x for x in others if re.match(r"^[A-Z0-9]?\d[A-Z0-9 \-]{2,8}$", x)
                      and re.search(r"\d{4}", x)), "")
         rest = [x for x in others if x != code]
         dept = rest[0] if rest else ""
         region = rest[1] if len(rest) > 1 else ""
-        sub = ", ".join(x for x in [sub] + after if x)
+        extra = []
+        try:
+            import lieux
+            d_ = lieux.db()
+            isdep = lambda x: lieux.key(x) in d_.dep_by_key or bool(lieux.dep_code(x))
+            isreg = lambda x: lieux.key(x) in d_.regions
+            if any(isdep(x) or isreg(x) for x in rest) and not (rest and isdep(rest[0])):
+                # « Esquibien, Kerscao, 29770, Finistère, Bretagne » : lieu-dit avant le code
+                dept = next((x for x in rest if isdep(x)), "")
+                region = next((x for x in rest if isreg(x)), "")
+                extra = [x for x in rest if x not in (dept, region)]
+        except Exception:
+            pass
+        sub = ", ".join(x for x in [sub] + extra + after if x)
         return town, code, dept, region, country, sub
     if len(parts) <= 3:
         # « Lieu-dit - Commune, Département » sans pays, ou « Commune - Département »
@@ -688,8 +709,18 @@ class Tree:
             if not com:
                 return ("C", self.record("Archives en ligne", "Deed", "Numerisation"), t), None
             return ("C", self.register_record(com, date, place_dep(place)), t), None
-        reg = self.archive_register(t, date, place)
+        st = self.struct_source(t, tag, date, place)
+        if st is not None:
+            return st, None
+        reg = self.archive_initials(t, tag, date, place) or self.archive_register(t, date, place) \
+            or self.bare_act_ref(t, date, place)
         if reg is not None:
+            if tag == "CENS" and reg[1] in self.source_records and \
+                    self.source_records[reg[1]]["titre"].startswith("Registres"):
+                com = re.sub(r"^Registres .*? (?:de |d'|du |des )", "", self.source_records[reg[1]]["titre"])
+                rec = self.source_records[reg[1]]
+                reg = ("C", self.record(f"Recensements {de_(com)}", "Deed", "Numerisation",
+                                        abbr="Recensements", repo=rec.get("repo")), reg[2])
             return reg, None
         m = re.match(r"^([^;]+);\s*(\d{3,4}\s*-\s*\d{3,4})\s*;\s*(.+)$", t)
         if m:
@@ -711,13 +742,100 @@ class Tree:
         if y is None and years:
             y = years[1]
         if y and y < 1793:
-            title = f"Registres paroissiaux de {commune}"
+            title = f"Registres paroissiaux {de_(commune)}"
         elif y:
-            title = f"Registres d'état civil de {commune}"
+            title = f"Registres d'état civil {de_(commune)}"
         else:
-            title = f"Registres paroissiaux et d'état civil de {commune}"
+            title = f"Registres paroissiaux et d'état civil {de_(commune)}"
         repo = f"AD {dep}" if dep else None
         return self.record(title, "Deed", "Numerisation", abbr="Registres", repo=repo)
+
+    # sigles d'archives départementales sans numéro (« ADN » = Nord)
+    AD_INITIALS = {"ADN": "59", "ADPDC": "62", "ADPC": "62", "ADS": None, "ADA": None}
+
+    def archive_initials(self, t, tag, date, place):
+        """« ADN NMD(1848-1871) page 462 acte 23 - F » -> source « Registres d'état civil de
+        <commune de l'événement> », dépôt AD 59, PAGE « NMD(1848-1871) page 462 acte 23 »
+        (le « - I » / « - F » final de Geneanet — fiche individu / famille — est retiré)."""
+        m = re.match(r"^(AD[A-Z]{1,4})\s+(.+)$", t)
+        if not m or m.group(1) not in self.AD_INITIALS:
+            return None
+        dep = place_dep(place) or self.AD_INITIALS[m.group(1)]
+        com = None
+        try:
+            import lieux
+            town = (place or "").split(",")[0].strip()
+            row = lieux.find_commune(town, dep) if town else None
+            com = row["nom"] if row else None
+        except Exception:
+            pass
+        page = re.sub(r"\s+-\s+[IF]\s*\.?$", "", m.group(2)).strip()
+        ys = re.search(r"\((1[5-9]\d\d)\s*-\s*(1[5-9]\d\d)\)", page)
+        years = (int(ys.group(1)), int(ys.group(2))) if ys else None
+        if not com:                     # lieu sans commune (« Nord-Pas-de-Calais, FRANCE »)
+            return ("C", self.record("Registres d'état civil", "Deed", "Numerisation",
+                                     abbr="Registres", repo=f"AD {dep}" if dep else None), page)
+        return ("C", self.register_record(com, date, dep, years), page)
+
+    def struct_source(self, t, tag, date, place):
+        """Source Heredis complète (titre, cote, relevé, date, lien, transcription, dépôt,
+        page) -> source « Registres … de <commune> » (dépôt AD xx), PAGE « cote page »,
+        transcription en DATA/TEXT, titre de l'acte et auteur du relevé en NOTE."""
+        m = STRUCT_SRC.fullmatch(fix_dashes(re.sub(r"\s+", " ", t).strip(" -")))
+        if not m:
+            return None
+        g = {k: (v or "").strip() for k, v in m.groupdict().items()}
+        depot = re.sub(r"^A\.?D\.?\s*", "", g["depot"]).strip()
+        dep = AD_NAMES.get(depot.lower()) or (depot if re.fullmatch(r"\d{2,3}|2[AB]", depot) else None)
+        try:
+            import lieux
+            dep = dep or lieux.dep_code(depot)
+        except Exception:
+            pass
+        com = commune_of(place)
+        row = None
+        try:
+            import lieux
+            # commune de l'acte lue dans la transcription (« … de la commune d'Anzin, … »,
+            # « maire de Raismes ») : un acte de mariage cité pour une naissance n'est pas
+            # dans les registres de la commune de naissance
+            for mm in re.finditer(r"(?:commune|maire|mairie|paroisse)\s+(?:de\s+|d['’]\s*)", g["texte"]):
+                r2, _ = lieux.find_at_start(g["texte"][mm.end():mm.end() + 60], dep)
+                if r2 is not None:
+                    row = r2
+                    break
+            if row is None and com:
+                row = lieux.find_commune(com, dep or place_dep(place))
+        except Exception:
+            row = None
+        ys = re.search(r"\((1[5-9]\d\d)\s*-\s*(1[5-9]\d\d)\)", g["cote"])
+        years = (int(ys.group(1)), int(ys.group(2))) if ys else None
+        repo = f"AD {dep}" if dep else g["depot"]
+        if row is not None:
+            sid = self.register_record(row["nom"], date, row["dep"], years)
+        else:
+            sid = self.record(g["titre"], "Deed", "Numerisation", repo=repo)
+        page = " ".join(x for x in (g["cote"], g["page"]) if x)
+        note = g["titre"] + (f" (relevé : {g['auteur']})" if g["auteur"] else "")
+        return {"sid": sid, "page": page, "note": note, "data": g["texte"],
+                "data_date": fr_date_to_ged(g["date"]) or g["date"]}
+
+    BARE_REF = re.compile(r"^(?:actes?|page|p\.|folio|f°|vue|n°)\b", re.I)
+
+    def bare_act_ref(self, t, date, place):
+        """« Acte N° 24 page 5 » (référence seule, sans dépôt ni registre) -> source
+        « Registres … de <commune de l'événement> », référence en PAGE."""
+        if not self.BARE_REF.match(t):
+            return None
+        com = commune_of(place)
+        try:
+            import lieux
+            row = lieux.find_commune(com, place_dep(place)) if com else None
+        except Exception:
+            row = None
+        if row is None:
+            return None
+        return ("C", self.register_record(row["nom"], date, row["dep"], None), t.strip(" .;"))
 
     def archive_register(self, t, date, place):
         """« AD 43 - La Besseyre-Saint-Mary - 1637/1788 - BME - 6E28/1-B page 113/421 »
@@ -739,14 +857,14 @@ class Tree:
         ys = re.search(r"\b(1[5-9]\d\d)\s*[/ -]\s*(1[5-9]\d\d)\b", rest or "")
         years = (int(ys.group(1)), int(ys.group(2))) if ys else None
         sid = self.register_record(row["nom"], date, row["dep"], years)
-        return ("C", sid, rest or "")
+        return ("C", sid, re.sub(r"\s+-\s+[IF]\s*\.?$", "", rest or "").strip())
 
     def archive_ref(self, t, date, place):
         """Référence d'acte écrite sans « AD » (« Grèzes 1807-1826 NMD Cote 6 E 116/3-A
         Page 40/225 », « Période 1735-1802 BMS Cote E-dépôt 226/1 ») : source « Registres …
         de <commune> » (commune en tête du texte, sinon celle de l'événement), texte en PAGE."""
         t = re.sub(r"\s+", " ", t).strip(" ;,-")
-        reg = self.archive_register(t, date, place)
+        reg = self.archive_initials(t, None, date, place) or self.archive_register(t, date, place)
         if reg is not None:
             return reg
         try:
@@ -765,6 +883,9 @@ class Tree:
             return None
         ys = re.search(r"\b(1[5-9]\d\d)\s*[/ -]\s*(1[5-9]\d\d)\b", page)
         years = (int(ys.group(1)), int(ys.group(2))) if ys else None
+        if not com:                     # lieu sans commune (« Nord-Pas-de-Calais, FRANCE »)
+            return ("C", self.record("Registres d'état civil", "Deed", "Numerisation",
+                                     abbr="Registres", repo=f"AD {dep}" if dep else None), page)
         return ("C", self.register_record(com, date, dep, years), page)
 
     def source(self, text):
@@ -780,6 +901,16 @@ class Tree:
 REF_WORD = re.compile(r"(?:\b(?:\d+(?:e|er|ère|ème)|premier|première|dernier|dernière|"
                       r"avant-dernier|avant-dernière)\s+)?"
                       r"\b(?:pages?|vues?|folios?|f°|actes?|n°|p\.)(?=\W|\d|$)", re.I)
+
+
+def de_(name):
+    """« de Esquibien » -> « d'Esquibien » ; « de Le Puy » -> « du Puy »."""
+    if re.match(r"^[AEIOUYÉÈÊÂÎÔœŒ]", name or "", re.I) and not re.match(r"^(?:Y[^aeiou])", name or ""):
+        return "d'" + name
+    m = re.match(r"^(Le|Les)\s+(.+)$", name or "")
+    if m:
+        return ("du " if m.group(1) == "Le" else "des ") + m.group(2)
+    return "de " + name
 
 
 def split_source_ref(t):
@@ -799,6 +930,30 @@ def split_source_ref(t):
             return title, page
         return t, ""
     return t, ""
+
+
+# Source Heredis publiée par Geneanet :
+# « Titre - Cote - Auteur - 26 MAR 1799 - https://… - Transcription - AD Nord - N° p37/634 - Auteur »
+STRUCT_SRC = re.compile(
+    r"(?P<titre>[^-][^\n]*?) - (?P<cote>[^\n]*?) - (?P<auteur>[^-\n]+?) - "
+    r"(?P<date>\d{1,2} [A-Z]{3} \d{4}) - (?P<url>https?://\S+) - (?P<texte>.*?)"
+    r" ?- (?P<depot>A\.?D\.? [^-]+?) - (?P<page>[^-]+?) -\s?(?P<auteur2>[^-]+?)(?= - |\s*$)",
+    re.S)
+AD_NAMES = {"nord": "59", "pas-de-calais": "62", "haute-loire": "43", "aisne": "02",
+            "somme": "80", "marne": "51"}
+
+
+def fix_dashes(t):
+    """« (1816-1827) -Christian » (tiret recollé au retour à la ligne) -> « - Christian »."""
+    return re.sub(r"(?<= )-(?=[^\s\d-])", "- ", t)
+
+
+def split_struct_sources(text):
+    """Plusieurs sources structurées à la suite (« … - Christian François - Acte de … ») ->
+    une par source ; un texte non structuré est rendu tel quel."""
+    t = fix_dashes(re.sub(r"\s+", " ", text or "").strip(" -"))
+    found = [m.group(0).strip() for m in STRUCT_SRC.finditer(t)]
+    return found or [text]
 
 
 def expand_source_pieces(text):
@@ -845,6 +1000,28 @@ def add_citation(dst, cit):
     courte (« page 113/421 » contre « page 113/421 - https://… ») -> on garde la plus complète."""
     if cit is None:
         return
+    key = lambda x: re.sub(r"\s+", "", (x or "").split(" - http")[0])
+    url = lambda x: (re.search(r"https?://\S+", x or "") or [None])[0]
+    if isinstance(cit, dict) or isinstance(cit, tuple) and len(cit) == 3:
+        sid = cit["sid"] if isinstance(cit, dict) else cit[1]
+        pg = cit["page"] if isinstance(cit, dict) else cit[2]
+        for i, o in enumerate(dst):
+            if not (isinstance(o, dict) and isinstance(cit, (tuple, dict))
+                    or isinstance(cit, dict) and isinstance(o, tuple) and len(o) == 3):
+                continue
+            osid = o["sid"] if isinstance(o, dict) else o[1]
+            opg = o["page"] if isinstance(o, dict) else o[2]
+            if osid != sid or not key(pg) or key(pg) != key(opg):
+                continue
+            # même acte : on garde la citation complète (transcription) et le lien d'archives
+            keep = o if isinstance(o, dict) else cit
+            other = cit if keep is o else o
+            keep = dict(keep)
+            opage = other["page"] if isinstance(other, dict) else other[2]
+            if url(opage) and not url(keep["page"]):
+                keep["page"] = keep["page"] + " - " + url(opage)
+            dst[i] = keep
+            return
     if isinstance(cit, tuple) and len(cit) == 3:
         for i, o in enumerate(dst):
             if isinstance(o, tuple) and len(o) == 3 and o[1] == cit[1]:
@@ -1063,14 +1240,69 @@ def split_place_free(seg, strict=False):
     return seg, ""
 
 
+SPACED_PLACE = re.compile(
+    r"(?P<pre>[^\W\d][\w'’-]*)?[ ,]*\b(?P<cp>\d{5})\b[ ,]+(?P<mid>[^()\d]+?)[ ,]+"
+    r"(?P<country>France|FRANCE)\b")
+# « …, 29028, Finistère, Bretagne, décédée » : pays absent après la région
+NO_COUNTRY = re.compile(r"\b(?P<cp>\d{5}),\s*(?P<dept>[^,()\d]+?),\s*(?P<reg>[^,()\d]+?)"
+                        r"(?=\s*(?:,|\(|\.?\s*$))(?!,\s*(?:France|FRANCE)\b)")
+
+
+def normalize_spaced_places(text):
+    """« Kerscao 29770 Finistère Bretagne France » -> « Kerscao, 29770, Finistère, Bretagne,
+    France » : lieux saisis sans virgules entre code postal, département et région."""
+    try:
+        import lieux
+        d = lieux.db()
+    except Exception:
+        return text
+
+    def fix(m):
+        mid = re.sub(r"\s*,\s*", " ", m.group("mid")).split()
+        dept, region = None, None
+        for k in range(len(mid), 0, -1):
+            cand = " ".join(mid[:k])
+            if lieux.key(cand) in d.dep_by_key or lieux.dep_code(cand):
+                dept, region = cand, " ".join(mid[k:])
+                break
+        if dept is None:
+            if lieux.key(" ".join(mid)) in d.regions:
+                dept, region = "", " ".join(mid)
+            else:
+                return m.group(0)
+        if region and lieux.key(region) not in d.regions:
+            return m.group(0)
+        pre = m.group("pre")
+        out = (pre + ", " if pre else "") + m.group("cp")
+        out += "".join(", " + x for x in (dept, region) if x)
+        return out + ", " + m.group("country")
+
+    text = SPACED_PLACE.sub(fix, text)
+
+    def add_country(m):
+        if (lieux.key(m.group("dept")) in d.dep_by_key or lieux.dep_code(m.group("dept"))) \
+                and lieux.key(m.group("reg")) in d.regions:
+            return m.group(0) + ", France"
+        return m.group(0)
+
+    return NO_COUNTRY.sub(add_country, text)
+
+
 def parse_core(text, free_names=False, lone_given=False, surname_required=False,
                mixed=False):
     """Analyse « Nom, [titre ,] né …, décédé …, profession[, fils de …] ».
     free_names : noms et lieux écrits librement (sans capitales).
     lone_given : un mot seul (« Jean ») est un prénom. Retourne un dict."""
+    text = normalize_spaced_places(text)
     res = {"given": "", "surname": "", "titles": [], "events": [], "occus": [],
            "parents": None, "voir": None, "sosa_parents": None, "sex": "U"}
     t = text.strip()
+    # « Guillaume COURTAY (COURTAI), né … » : autre graphie du nom en capitales
+    ma = re.match(r"^([^,(]*?\b[A-ZÀ-Ý][A-ZÀ-Ý'’ -]+)\s*\(([A-ZÀ-Ý][A-ZÀ-Ý'’ -]+)\)\s*(?=,|$)", t)
+    if ma:
+        res["alt_surnames"] = [title_case_surname(x.strip())
+                               for x in re.split(r"\s*[/;]\s*|\s+ou\s+", ma.group(2)) if x.strip()]
+        t = ma.group(1) + t[ma.end():]
     m = re.search(r"\s*Voir (\d+)\.?\s*$", t)
     if m:
         res["voir"] = int(m.group(1))
@@ -1174,6 +1406,10 @@ def parse_core(text, free_names=False, lone_given=False, surname_required=False,
                 res["titles"].append(tt)
             if rest:
                 res["occus"].append(rest)
+    # prénoms saisis en minuscules (« marie », « jean-louis ») : majuscule initiale
+    if res["given"] and re.search(r"(?:^|[ -])[a-zàâäéèêëîïôöûüç]", res["given"]):
+        res["given"] = re.sub(r"(?:^|(?<=[ -]))([a-zàâäéèêëîïôöûüç])(?=[a-zàâäéèêëîïôöûüç])",
+                              lambda x: x.group(1).upper(), res["given"])
     return res
 
 
@@ -1238,7 +1474,10 @@ def cite_lines(level, cit):
         if cit.get("note"):
             out += ged_lines(level + 1, "NOTE", cit["note"])
         if cit.get("data"):
-            out += [f"{level + 1} DATA"] + ged_lines(level + 2, "TEXT", cit["data"])
+            out += [f"{level + 1} DATA"]
+            if cit.get("data_date"):
+                out.append(f"{level + 2} DATE {cit['data_date']}")
+            out += ged_lines(level + 2, "TEXT", cit["data"])
         if cit.get("page"):
             out += ged_lines(level + 1, "PAGE", cit["page"])
         out += [f"{level + 1} QUAY 3", f"{level + 1} _QUAL", f"{level + 2} _SOUR O",
@@ -1356,6 +1595,43 @@ def drop_placeholders(tree):
     return len(gone)
 
 
+TIME_LINE = re.compile(r"^\s*Heure\s*:\s*(\d{1,2})[:h](\d{2})\b\s*(.*)$")
+
+
+def event_time(notes):
+    """« Heure: 07:00 » dans la note d'un événement -> ("07:00", notes sans cette ligne).
+    Les transcriptions d'actes (« Heure : 10 », sans minutes) ne sont pas touchées."""
+    found, out = None, []
+    for n in notes or ():
+        lines = []
+        for line in str(n).split("\n"):
+            m = TIME_LINE.match(line)
+            hm = f"{int(m.group(1)):02d}:{m.group(2)}" if m and int(m.group(1)) < 24 else None
+            if hm and found in (None, hm):          # même heure lue chez les deux conjoints
+                found = hm
+                if m.group(3).strip():
+                    lines.append(m.group(3).strip())
+                continue
+            lines.append(line)
+        txt = "\n".join(lines).strip()
+        if txt:
+            out.append(txt)
+    return found, out
+
+
+def split_occupations(o):
+    """« verrier 1860-usinier 1894-journalier 1903 » -> [(verrier, 1860), (usinier, 1894), …] ;
+    « Journalière- Ménagère » -> [(Journalière, None), (Ménagère, None)]."""
+    o = (o or "").strip()
+    dated = re.findall(r"([^\d-][^\d]*?)\s+(1[5-9]\d\d|20\d\d)\s*(?:-|$)", o)
+    if len(dated) >= 2 and re.fullmatch(r"(?:[^\d-][^\d]*?\s+(?:1[5-9]\d\d|20\d\d)\s*-?\s*)+", o):
+        return [(v.strip(" -"), y) for v, y in dated]
+    parts = [x.strip() for x in re.split(r"(?<=\w)-\s+(?=[A-ZÀ-Ý])", o) if x.strip()]
+    if len(parts) > 1:
+        return [(x, None) for x in parts]
+    return [(o, None)]
+
+
 def build_gedcom(tree, title, footer, place_mode):
     """Retourne le texte GEDCOM 5.5.1 (sans numérotation Sosa ni REFN)."""
     drop_placeholders(tree)
@@ -1381,11 +1657,16 @@ def build_gedcom(tree, title, footer, place_mode):
         if not date and not place and not sources and not notes:
             # Événement vide (ni date, ni lieu, ni note, ni source) : supprimé.
             return out
+        time_, notes = event_time(notes) if date else (None, notes)
+        if not date and not place and not sources and not notes:
+            return out
         out.append(f"{level} {tag}" + (f" {value}" if value else ""))
         for t_ in ([typ] if isinstance(typ, str) else (typ or [])):
             out += ged_lines(level + 1, "TYPE", t_)
         if date:
             out.append(f"{level + 1} DATE {date}")
+            if time_:
+                out.append(f"{level + 2} TIME {time_}")
         if place:
             out += ged_lines(level + 1, "PLAC", output_place(tree, place))
             if getattr(tree, "coords", True):
@@ -1406,17 +1687,29 @@ def build_gedcom(tree, title, footer, place_mode):
         L.append(f"0 @{p.id}@ INDI")
         sn = surname(p.surname)
         L.append(f"1 NAME {p.given} /{sn}/".replace("  ", " "))
+        if getattr(p, "npfx", None):
+            L += ged_lines(2, "NPFX", p.npfx)
         if p.given:
             L.append(f"2 GIVN {p.given}")
         if sn:
             L.append(f"2 SURN {sn}")
         for nick in getattr(p, "nicks", []):
             L += ged_lines(2, "NICK", nick)
+        for alt in getattr(p, "alt_surnames", []):
+            if alt and alt != sn:
+                L.append(f"1 NAME {p.given} /{alt}/".replace("  ", " "))
+                L.append("2 TYPE aka")
+                if p.given:
+                    L.append(f"2 GIVN {p.given}")
+                L.append(f"2 SURN {alt}")
         L.append(f"1 SEX {p.sex}")
         for t in p.titles:
             L += ged_lines(1, "TITL", t)
         for o in p.occus:
-            L += ged_lines(1, "OCCU", o)
+            for val, yr in split_occupations(o):
+                L += ged_lines(1, "OCCU", val)
+                if yr:
+                    L.append(f"2 DATE {yr}")
         for lab in getattr(p, "labels", []):
             L += ged_lines(1, "_ETI", lab)
         for target, rela, anote in getattr(p, "assos", []):
@@ -1431,8 +1724,8 @@ def build_gedcom(tree, title, footer, place_mode):
         for item in p.extra_events:
             if isinstance(item, dict):
                 L += event_lines(1, item["tag"], item.get("date"), item.get("place"),
-                                 item.get("sources", []), notes=item.get("notes", []),
-                                 typ=item.get("types"))
+                                 item.get("sources", []), value=item.get("value"),
+                                 notes=item.get("notes", []), typ=item.get("types"))
                 continue
             tag, date, place, enote = item[:4]
             cits = item[4] if len(item) > 4 else []

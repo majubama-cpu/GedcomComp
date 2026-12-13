@@ -16,7 +16,7 @@ Les lignes qui ne relèvent d'aucune entrée restent dans la note de l'individu.
 
 import re
 
-from geneanet_common import (MONTH_ALT, add_citation, convert_place, expand_source_pieces, fr_date_to_ged,
+from geneanet_common import (split_struct_sources, STRUCT_SRC, fix_dashes, MONTH_ALT, add_citation, convert_place, expand_source_pieces, fr_date_to_ged,
                              norm)
 
 HEAD_RE = re.compile(
@@ -32,7 +32,8 @@ INDI_TAGS = {
     "première communion": "FCOM", "ordination": "ORDN", "naturalisation": "NATU",
 }
 FAM_TAGS = {"mariage": "MARR", "contrat de mariage": "MARC", "licence de mariage": "MARL",
-            "publication de bans": "MARB", "bans": "MARB", "divorce": "DIV",
+            "publication de bans": "MARB", "bans": "MARB", "bans de mariage": "MARB",
+            "publication des bans": "MARB", "divorce": "DIV",
             "fiançailles": "ENGA", "annulation": "ANUL"}
 REPEATABLE = {"RESI", "CENS", "EVEN"}
 LABELS = {"WILL": "Testament", "MARC": "Contrat de mariage"}
@@ -49,11 +50,40 @@ def timeline_date(s):
     return fr_date_to_ged(s)
 
 
+def unwrap_lines(lines):
+    """Recolle un lien coupé en fin de ligne (« …/d9401a1e-bcad- » + « 4bf2-… ») et sépare
+    « Heure: 17:00 https://… 5 » + « Mi 056 R 004 … » en heure / lien / cote."""
+    out = []
+    pend = ""
+    for raw in lines:
+        t = (raw or "").strip()
+        if pend:
+            t = (pend + " " + t).strip()
+            pend = ""
+        if out and re.match(r"^https?://\S+[-/]$", out[-1]) and re.match(r"^[\w.-]+$", t) \
+                and not re.match(r"^\d{1,2}$", t):
+            out[-1] += t
+            continue
+        m = re.match(r"^(Heure\s*:\s*\d{1,2}[:h]\d{2})\s+(https?://\S+)\s*(.*)$", t)
+        if m:
+            out += [m.group(1), m.group(2)]
+            rest = m.group(3).strip()
+            if re.fullmatch(r"\d{1,3}", rest):
+                pend = rest                   # « 5 » + « Mi 056 R 004 … » à la ligne suivante
+            elif rest:
+                out.append(rest)
+            continue
+        out.append(t)
+    if pend:
+        out.append(pend)
+    return out
+
+
 def parse_entries(lines):
     """-> (entrées, lignes libres). Une entrée : dict(date, type, avec, lieu, details, sources)."""
     entries, free = [], []
     cur = None
-    for raw in lines:
+    for raw in unwrap_lines(lines):
         t = raw.strip()
         if not t:
             continue
@@ -70,8 +100,18 @@ def parse_entries(lines):
                    "lieu": place.strip() or None, "details": [], "sources": []}
             entries.append(cur)
             continue
+        if norm(t) in INDI_TAGS or norm(t) in FAM_TAGS:
+            # « Décès » seul, suivi de ses détails (événement sans ligne datée)
+            cur = {"date": "---", "type": t, "avec": None, "lieu": None,
+                   "details": [], "sources": []}
+            entries.append(cur)
+            continue
         if cur is None:
             free.append(t)
+            continue
+        if cur["lieu"] and cur["lieu"].endswith((",", "-")) and not cur["details"] \
+                and not cur["sources"] and not DETAIL_RE.match(t):
+            cur["lieu"] += " " + t                 # lieu coupé en fin de ligne (« …, FRANCE »)
             continue
         if t.startswith("Sources:") or t.startswith("Source:"):
             cur["sources"].append(t.split(":", 1)[1].strip())
@@ -79,6 +119,10 @@ def parse_entries(lines):
         elif DETAIL_RE.match(t):
             cur["details"].append(t)
             cur["_last"] = "det"
+        elif cur.get("_last") == "src" and cur["sources"] and t.startswith("- ") \
+                and cur["sources"][-1].strip() and STRUCT_SRC.fullmatch(
+                    fix_dashes(re.sub(r"\s+", " ", cur["sources"][-1]).strip(" -"))):
+            cur["sources"].append(t[2:].strip())   # « Sources: » suivi d'une liste « - A », « - B »
         elif cur.get("_last") == "src" and cur["sources"]:
             sep = "" if cur["sources"][-1].endswith(("/", "-")) else " "
             cur["sources"][-1] += sep + t          # suite d'une source coupée
@@ -97,6 +141,9 @@ def apply_timeline(tree, person, lines):
         date = timeline_date(e["date"])
         place = e["lieu"]
         done = False
+        if key in ("profession", "metier", "métier", "occupation"):
+            add_occupation(tree, person, date, place, e)
+            continue
         if key in FAM_TAGS:
             fam = find_family(person, e["avec"])
             if fam is not None:
@@ -149,7 +196,7 @@ def event_place(tree, place, notary=None):
 
 
 URL_LINE = re.compile(r"^https?://\S+$")
-ARCH_LINE = re.compile(r"\bCote\b|\b(?:BMS|NMD|NMS|N;M;D)\b|\bpages?\s*\d+\s*/\s*\d+", re.I)
+ARCH_LINE = re.compile(r"\bCote\b|\b\d+\s*Mi\b|\bN°\s*\d*\s*p\d+\s*/\s*\d+|\b(?:BMS|NMD|NMS|N;M;D)\b|\bpages?\s*\d+\s*/\s*\d+", re.I)
 
 
 def citations(tree, e, tag, date, place_text):
@@ -170,20 +217,60 @@ def citations(tree, e, tag, date, place_text):
             keep.append(d)
     e["details"] = keep
     for s0 in e["sources"]:
-        for s in expand_source_pieces(s0):
+        for s in (x for st in split_struct_sources(s0) for x in expand_source_pieces(st)):
             c, n = tree.citation(s, tag, date, place_text)
             add_citation(out, c)
             notary = notary or n
     for u in urls:
         first = next((i for i, c in enumerate(out)
-                      if isinstance(c, tuple) and len(c) == 3 and u not in (c[2] or "")), None)
+                      if isinstance(c, tuple) and len(c) == 3 and u not in (c[2] or "")
+                      or isinstance(c, dict) and u not in (c.get("page") or "")), None)
         if first is not None:
             c = out[first]
-            out[first] = (c[0], c[1], " - ".join(x for x in (c[2], u) if x))
+            if isinstance(c, dict):
+                c = dict(c)
+                c["page"] = re.sub(r" - https?://\S+$", "", c.get("page") or "")
+                c["page"] = " - ".join(x for x in (c["page"], u) if x)
+                out[first] = c
+            else:
+                out[first] = (c[0], c[1], " - ".join(x for x in (c[2], u) if x))
         else:
             c, _ = tree.citation(u, tag, date, place_text)
             add_citation(out, c)
     return out, notary
+
+
+LIEU_RE = re.compile(r"(?:^|\s)Lieu\s*:\s*(.+)$")
+
+
+def take_lieu(e, place_text):
+    """« Lieu: 20 Coron de Roeulx » (adresse, lieu-dit) -> subdivision du lieu de l'événement."""
+    found = None
+    keep = []
+    for d in e["details"]:
+        m = LIEU_RE.search(d)
+        if m and not found:
+            found = m.group(1).strip()
+            d = d[:m.start()].strip()
+        if d:
+            keep.append(d)
+    e["details"] = keep
+    if found and place_text:
+        town = place_text.split(",")[0].split(" - ")[-1].strip()
+        # « Rue de l'Egalité Roeulx » -> « Rue de l'Egalité » ; « 20 Coron de Roeulx » reste
+        found = re.sub(r"(?<!\bde)(?<!\bdu)(?<!\bdes)(?<!\bla)(?<!\ble)\s+" + re.escape(town)
+                       + r"$", "", found, flags=re.I).strip()
+    return found
+
+
+def lieu_coords(old, new):
+    try:
+        import lieux
+        c = lieux.COORDS.get(old.lower())
+        if c:
+            lieux.COORDS[new.lower()] = c
+    except Exception:
+        pass
 
 
 def detail_note(e):
@@ -191,8 +278,14 @@ def detail_note(e):
 
 
 def add_person_event(tree, person, tag, date, place, e):
-    cits, notary = citations(tree, e, tag, date, place)
-    plac = event_place(tree, place, notary)
+    if not place and tag not in REPEATABLE and tag in person.events:
+        # « Naissance » seul + lien : la citation se rattache au lieu déjà connu
+        cits, notary = citations(tree, e, tag, date or person.events[tag].get("date"),
+                                 person.events[tag].get("place"))
+    else:
+        cits, notary = citations(tree, e, tag, date, place)
+    lieu = take_lieu(e, place)
+    plac = event_place(tree, place, notary or lieu)
     note = detail_note(e)
     if tag in REPEATABLE:
         label = e["type"] if tag == "EVEN" else None
@@ -201,7 +294,12 @@ def add_person_event(tree, person, tag, date, place, e):
     ev = person.event(tag)
     if date and not ev["date"]:
         ev["date"] = date
-    if plac and (not ev["place"] or notary):
+    if lieu and not plac and ev["place"] and ev["place"].count(",") == 5 \
+            and not ev["place"].rsplit(",", 1)[1]:
+        plac = ev["place"].rsplit(",", 1)[0] + "," + lieu
+        lieu_coords(ev["place"], plac)
+        ev["place"] = plac
+    if plac and (not ev["place"] or notary or lieu):
         ev["place"] = plac
     for c in cits:
         add_citation(ev["sources"], c)
@@ -211,10 +309,42 @@ def add_person_event(tree, person, tag, date, place, e):
             ev["notes"].append(note)
 
 
+def add_occupation(tree, person, date, place, e):
+    """« 1898 : Profession - Roeulx » + « Mineur Cie de Douchy » -> OCCU daté et situé."""
+    value = None
+    for k, d in enumerate(e["details"]):
+        if not DETAIL_RE.match(d):
+            value = e["details"].pop(k).strip()
+            break
+    cits, _ = citations(tree, e, "OCCU", date, place)
+    lieu = take_lieu(e, place)
+    plac = event_place(tree, place, lieu)
+    if value and value in person.occus:
+        person.occus.remove(value)            # remplacée par la profession datée
+    person.extra_events.append({"tag": "OCCU", "value": value, "date": date, "place": plac,
+                                "sources": cits, "notes": [detail_note(e)] if e["details"] else []})
+
+
 def add_family_event(tree, fam, tag, date, place, e):
     cits, notary = citations(tree, e, tag, date, place)
-    plac = event_place(tree, place, notary)
+    lieu = take_lieu(e, place)
+    plac = event_place(tree, place, notary or lieu)
     note = detail_note(e)
+    if tag == "MARB":
+        # bans répétés (plusieurs dates, plusieurs paroisses) : un événement chacun ;
+        # le même ban lu chez les deux conjoints n'est écrit qu'une fois
+        if not hasattr(fam, "extra_events"):
+            fam.extra_events = []
+        for it in fam.extra_events:
+            if it["tag"] == "MARB" and it.get("date") == date and it.get("place") == plac:
+                for c in cits:
+                    add_citation(it["sources"], c)
+                if note and note not in it["notes"]:
+                    it["notes"].append(note)
+                return
+        fam.extra_events.append({"tag": "MARB", "date": date, "place": plac,
+                                 "sources": list(cits), "notes": [note] if note else []})
+        return
     ev = fam.events.setdefault(tag, {"date": None, "place": None, "sources": [], "notes": []})
     if tag == "MARR" and fam.kind is None:
         fam.kind = "MARR"

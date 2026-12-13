@@ -38,12 +38,41 @@ _DB = None
 
 def key(s):
     """Clé de comparaison : sans accents, sans tirets ni espaces, « St » = « Saint »."""
-    s = unicodedata.normalize("NFD", s or "")
+    s = (s or "").replace("œ", "oe").replace("Œ", "Oe").replace("æ", "ae").replace("Æ", "Ae")
+    s = unicodedata.normalize("NFD", s)
     s = "".join(c for c in s if unicodedata.category(c) != "Mn").lower()
     s = re.sub(r"\bste?s?\b\.?", lambda m: {"st": "saint", "ste": "sainte",
                                               "sts": "saints", "stes": "saintes"}
                .get(m.group(0).rstrip("."), m.group(0)), s)
     return re.sub(r"[^a-z0-9]", "", s)
+
+
+# régions d'avant 2016 -> région actuelle
+REGION_NOW = {
+    "Alsace": "Grand Est", "Champagne-Ardenne": "Grand Est", "Lorraine": "Grand Est",
+    "Aquitaine": "Nouvelle-Aquitaine", "Limousin": "Nouvelle-Aquitaine",
+    "Poitou-Charentes": "Nouvelle-Aquitaine", "Auvergne": "Auvergne-Rhône-Alpes",
+    "Rhône-Alpes": "Auvergne-Rhône-Alpes", "Bourgogne": "Bourgogne-Franche-Comté",
+    "Franche-Comté": "Bourgogne-Franche-Comté", "Basse-Normandie": "Normandie",
+    "Haute-Normandie": "Normandie", "Languedoc-Roussillon": "Occitanie",
+    "Midi-Pyrénées": "Occitanie", "Nord-Pas-de-Calais": "Hauts-de-France",
+    "Picardie": "Hauts-de-France", "Centre": "Centre-Val de Loire",
+    "Région Centre": "Centre-Val de Loire",
+}
+
+
+def current_region(region):
+    for old, new in REGION_NOW.items():
+        if key(old) == key(region):
+            return new
+    return region
+
+
+
+OLD_REGIONS = ["Alsace", "Aquitaine", "Auvergne", "Basse-Normandie", "Bourgogne", "Champagne-Ardenne",
+               "Franche-Comté", "Haute-Normandie", "Languedoc-Roussillon", "Limousin", "Lorraine",
+               "Midi-Pyrénées", "Nord-Pas-de-Calais", "Picardie", "Poitou-Charentes", "Rhône-Alpes",
+               "Centre", "Région Centre"]
 
 
 class _Db:
@@ -55,7 +84,7 @@ class _Db:
         self.dep_by_key = {key(v["nom"]): k for k, v in self.deps.items()}
         self.dep_by_key.update({k2: v for k2, v in OLD_DEPTS.items()
                                 if k2 not in self.dep_by_key})
-        self.regions = {key(v["region"]) for v in self.deps.values()}
+        self.regions = {key(v["region"]) for v in self.deps.values()} | {key(r) for r in OLD_REGIONS}
         with gzip.open(os.path.join(DATA, "communes_fr.tsv.gz"), "rt",
                        encoding="utf-8") as fh:
             for row in csv.DictReader(fh, delimiter="\t"):
@@ -168,6 +197,26 @@ def find_in_text(text, dep=None):
     return None, None
 
 
+_CP_INDEX = None
+
+
+def cp_unknown(cp, row):
+    """Le code postal saisi n'est pas celui de la commune (code d'une autre commune, ou code
+    inexistant) : on prend le code officiel."""
+    global _CP_INDEX
+    if _CP_INDEX is None:
+        idx = {}
+        for rows in db().by_name.values():
+            for r in rows:
+                for c in re.split(r"[ ,;|]+", r.get("cp") or ""):
+                    if c:
+                        idx.setdefault(c, set()).add(r["insee"])
+        _CP_INDEX = idx
+    if not re.fullmatch(r"\d{5}", cp):
+        return False
+    return row["insee"] not in _CP_INDEX.get(cp, set())
+
+
 def enrich(town, cp="", dept="", region="", country="", sub=""):
     """Complète un lieu découpé. Retourne (town, cp, dept, region, country, sub, coords)."""
     town, cp, dept, region, country, sub = [(x or "").strip() for x in
@@ -183,21 +232,47 @@ def enrich(town, cp="", dept="", region="", country="", sub=""):
     if dept and not dc and key(dept) in d.regions:
         region, dept = dept, ""
     row = find_commune(town, dc)
+    arr = re.match(r"^(Paris|Lyon|Marseille)\s*(\d{1,2})\s*(?:e|è|ème|eme|er|ère)?(?:\s+arrondissement)?$",
+                   town, re.I)
+    if row is None and arr:
+        # « Paris 12ème » : commune de Paris, code postal de l'arrondissement
+        row = dict(find_commune(arr.group(1), None) or {})
+        n = int(arr.group(2))
+        if row:
+            row["cp"] = {"paris": f"750{n:02d}", "lyon": f"6900{n}",
+                         "marseille": f"130{n:02d}"}[arr.group(1).lower()]
+            row["nom"] = town
+        else:
+            row = None
     if row is None and town:
         row2, rest = find_in_text(town, dc)
         if row2 is not None:
             row = row2
             sub = ", ".join(x for x in (town, sub) if x)    # texte d'origine gardé
+        else:
+            # « Esquibien kescao » : commune suivie d'un lieu-dit sans virgule
+            row2, rest = find_at_start(town, dc)
+            if row2 is not None and rest and rest.strip(" ,-"):
+                row = row2
+                sub = ", ".join(x for x in (rest.strip(" ,-"), sub) if x)
     if row is None and not dc:
+        if region and not town:
+            region = current_region(region)          # « Nord-Pas-de-Calais » seul
         return town, cp, dept, region, country, sub, None
     if row is not None:
         dc = row["dep"]
         town = row["nom"]
-        cp = cp or row["cp"]
+        if not cp or cp == row.get("insee") or cp_unknown(cp, row):
+            cp = row["cp"]          # code INSEE ou code d'une autre commune -> code officiel
         _dep_context[dc] += 1
+    if sub:
+        # lieu-dit saisi en minuscules (« kescao ») : majuscule initiale
+        sub = ", ".join(x[:1].upper() + x[1:] if x and x == x.lower() else x
+                        for x in (y.strip(" -") for y in sub.split(", ")) if x)
     info = d.deps.get(dc, {})
     dept = info.get("nom", dept)
-    region = region or info.get("region", "")      # la région écrite dans le PDF est gardée
+    # toujours la région actuelle (Nord-Pas-de-Calais -> Hauts-de-France)
+    region = info.get("region", "") or current_region(region)
     country = "France" if not country else country
     coords = None
     if row is not None and row["lat"]:

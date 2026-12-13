@@ -125,8 +125,33 @@ def api_ping(_data):
 
 
 def api_quit(_data):
-    threading.Timer(0.5, lambda: SERVER["httpd"].shutdown()).start()
+    def stop():
+        SERVER["httpd"].shutdown()
+        win = SERVER.get("window")
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+    threading.Timer(0.5, stop).start()
     return {"ok": True}
+
+
+class WindowApi:
+    """Fonctions appelées par la page quand elle est affichée dans la fenêtre de l'application
+    (pas de téléchargement possible comme dans un navigateur : boîte « Enregistrer sous »)."""
+
+    def save_file(self, text, name):
+        import webview
+        win = SERVER.get("window")
+        kind = webview.FileDialog.SAVE if hasattr(webview, "FileDialog") else webview.SAVE_DIALOG
+        res = win.create_file_dialog(kind, save_filename=name or "fichier.ged")
+        if not res:
+            return {"ok": False}
+        path = res if isinstance(res, str) else res[0]
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        return {"ok": True, "path": path}
 
 
 ROUTES = {"/api/convert": api_convert, "/api/compare": api_compare,
@@ -215,7 +240,8 @@ def watchdog():
 
 def main():
     if already_running():
-        webbrowser.open("http://127.0.0.1:8765/")
+        if "--navigateur" in sys.argv:
+            webbrowser.open("http://127.0.0.1:8765/")
         return
     port = free_port()
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -223,6 +249,36 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"Application lancée : {url}")
     print("Laissez cette fenêtre ouverte pendant l'utilisation ; Ctrl+C pour arrêter.")
+    if "--navigateur" not in sys.argv and "--no-browser" not in sys.argv:
+        try:
+            import webview                       # fenêtre propre à l'application
+        except Exception:
+            webview = None
+        if webview is not None:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            SERVER["window"] = webview.create_window(
+                "Généalogie GEDCOM", url, js_api=WindowApi(), width=1100, height=820,
+                min_size=(800, 600))
+            try:
+                webview.start()                  # rend la main quand la fenêtre est fermée
+                server.shutdown()
+                server.server_close()
+                return
+            except Exception as e:               # pas d'affichage possible : navigateur
+                print("Fenêtre impossible, ouverture dans le navigateur :", e)
+                SERVER.pop("window", None)
+                if FROZEN:
+                    threading.Thread(target=watchdog, daemon=True).start()
+                webbrowser.open(url)
+                try:
+                    while SERVER["httpd"] is server and server.socket.fileno() != -1:
+                        time.sleep(1)
+                        if getattr(server, "_BaseServer__shutdown_request", False):
+                            break
+                except KeyboardInterrupt:
+                    server.shutdown()
+                server.server_close()
+                return
     if FROZEN or "--auto-exit" in sys.argv:
         threading.Thread(target=watchdog, daemon=True).start()
     if "--no-browser" not in sys.argv:

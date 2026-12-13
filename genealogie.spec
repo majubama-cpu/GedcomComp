@@ -8,7 +8,7 @@ a = Analysis(
     ["app.py"],
     pathex=[],
     datas=[("static", "static"), ("data", "data")],
-    hiddenimports=["pymupdf", "pdf_arbre", "pdf_arbre_lines", "lieux", "calendrier", "chronologie", "prenoms"],
+    hiddenimports=["pymupdf", "pdf_arbre", "pdf_arbre_lines", "lieux", "calendrier", "chronologie", "prenoms", "webview"],
     excludes=["tkinter", "matplotlib", "numpy", "PIL", "scipy", "pandas", "lxml",
               "fontTools", "yaml", "python_calamine", "chardet", "charset_normalizer"],
 )
@@ -31,8 +31,7 @@ if sys.platform == "darwin":
             "CFBundleDisplayName": "Généalogie GEDCOM",
             "CFBundleShortVersionString": "1.5",
             "NSHighResolutionCapable": True,
-            # application « d'arrière-plan » : elle ouvre le navigateur et ne garde pas
-            # d'icône dans le Dock ; on la quitte avec le bouton « Quitter » de la page.
-            "LSUIElement": True,
+            # application avec sa propre fenêtre et son icône dans le Dock
+            "LSUIElement": False,
         },
     )

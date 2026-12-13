@@ -21,15 +21,15 @@ from difflib import SequenceMatcher
 from prenoms import infer_sexes, is_first_name
 from chronologie import apply_timeline
 from gedcom_tools import phon
-from geneanet_common import (
+from geneanet_common import (split_struct_sources, 
     NAME_PARTICLES, UNION_RE, add_citation, Tree, apply_union_event, build_gedcom, expand_source_pieces, norm, convert_place, fr_date_to_ged, join_lines, parse_core,
     pdf_positioned_lines, split_name,
 )
 
 PERSON_TAIL = re.compile(r"^(?:\.?$|,\s(?:née?|né\(e\)|décédée?|décédé\(e\)|baptisée?|baptisé\(e\)|inhumée?|inhumé\(e\))(?:\b|(?<=\))|$)|,\s[^,]+ ,\s)")
 UNION_START = re.compile(r"^(?:Mariée?|Relation|Avec|Contrat de mariage)\b")
-DONT_RE = re.compile(r"^\.\.\. dont ?:")
-FAMNOTE_RE = re.compile(r"^\((?:témoins?\s*:|https?://)")
+DONT_RE = re.compile(r"^(?:\.\.\. )?dont ?:\s*$|^\.\.\. dont ?:")
+FAMNOTE_RE = re.compile(r"^\((?:\s|t[ée]moins?\b|https?://|.*\)\s*\.?\s*$)", re.I)
 NOT_PERSON = re.compile(r"^(?:Mariée?|Relation|Avec|Note|Sources?|Témoin|Mentionnée?|Déclarant|Total)\b")
 TIMELINE_RE = re.compile(
     r"^((?:vers |avant |après |en )?(?:\d{1,2}(?:er)? [a-zéèêûôîç]+ )?\d{4}) : ([A-Za-zÀ-ÿ ]+?)"
@@ -149,6 +149,10 @@ class DescBuilder:
                 word = first.group(1).strip().split() if first else []
                 if not word or not is_first_name(word[0]):
                     strength = 0               # « Canada, inhumée … », « United States, … »
+        if self.open and abs(indent - self.open[1]) <= TOL and \
+                re.search(r"(?:\bavec|,)\s*$", self.open[2][-1]):
+            self.open[2].append(t)             # phrase coupée après « avec » ou une virgule
+            return
         is_start = (DONT_END_RE.search(t) and t.startswith("...")) or DONT_RE.match(t) \
             or UNION_START.match(t) or FAMNOTE_RE.match(t) or strength \
             or t.startswith("Note") or t.startswith("Sources")
@@ -209,7 +213,7 @@ class DescBuilder:
         kind, indent, parts, ctx, parent = self.open
         self.open = None
         text = join_lines(parts)
-        ends_dont = bool(DONT_END_RE.search(text)) and kind in ("person", "union")
+        ends_dont = bool(DONT_END_RE.search(text))
         if ends_dont:
             text = DONT_END_RE.sub("", text).rstrip(" ,") + "."
         if kind == "person":
@@ -221,17 +225,26 @@ class DescBuilder:
             if ends_dont:
                 self.open_children(ctx)
         elif kind == "famnote":
-            if ctx.fam is not None and self.include_notes:
-                ctx.fam.text_notes.append(text.strip("()"))
+            note = text.rstrip(". ").strip("()").strip()
+            # « (témoins: ) » vide : rien à noter
+            if ctx.fam is not None and self.include_notes and \
+                    not re.match(r"^témoins?\s*:\s*$", note):
+                ctx.fam.text_notes.append(note)
+            if ends_dont:
+                self.open_children(ctx)
 
     # ------------------------------------------------------------------
     def make_person(self, core, sex_default="U"):
         p = self.t.new_person()
         p.given, p.surname = core["given"], core["surname"]
+        p.given, nick = clean_given(p.given)
+        if nick:
+            core.setdefault("nicks", []).append(nick)
         p.sex = core["sex"] if core["sex"] != "U" else sex_default
         p.titles = list(core["titles"])
         p.occus = list(core["occus"])
         p.nicks = list(core.get("nicks", []))
+        p.alt_surnames = list(core.get("alt_surnames", []))
         for tag, date, place in core["events"]:
             ev = p.event(tag)
             if date and not ev["date"]:
@@ -297,6 +310,12 @@ class DescBuilder:
 
     def add_union(self, ctx, text):
         person = ctx.person
+        # « … France ( Témoins : Paul Danzé 42 ans … ) . » collé à la fin de l'union
+        mw = re.search(r"\s*\(\s*(T[ée]moins?\b[^()]*)\)\s*\.?\s*$", text)
+        fam_note = None
+        if mw:
+            fam_note = re.sub(r"\s+", " ", mw.group(1)).strip()
+            text = text[:mw.start()]
         m = UNION_RE.match(text.rstrip(". "))
         if not m:
             self.unknown.append("union : " + text[:120])
@@ -325,6 +344,8 @@ class DescBuilder:
             fam = self.t.family(person if person.sex != "F" else None,
                                 person if person.sex == "F" else None, create=True)
         apply_union_event(fam, kw, m.group("date"), m.group("place"), self.t.place_mode)
+        if fam_note and self.include_notes:
+            fam.text_notes.append(fam_note)
         ctx.fam = fam
         ctx.unions.append(fam)
         ctx.dont = False
@@ -358,6 +379,17 @@ class DescBuilder:
             clean.append(l)
         # chronologie -> événements sourcés ; le reste reste en note
         clean = apply_timeline(self.t, person, clean)
+        kept = []
+        for l in clean:
+            m = re.match(r"^Nom Pr[ée]fixe\s*:\s*(.+)$", l)
+            if m:
+                person.npfx = m.group(1).strip()          # « Madame », « Monsieur »
+                continue
+            m = re.match(r"^Profession\s*:\s*(.+)$", l)
+            if m and m.group(1).strip() in person.occus:
+                continue                                  # déjà en OCCU
+            kept.append(l)
+        clean = kept
         if clean and self.include_notes:
             note = "\n".join(clean).strip()
             if note and note not in person.text_notes:
@@ -376,8 +408,9 @@ class DescBuilder:
                 pieces = [x.strip(" ,\n") for x in
                           re.split(r"\n-\s+(?=\d{4} \S|Geneanet\b|&)", body) if x.strip(" ,\n")]
                 for piece in pieces:
-                    for sub in expand_source_pieces(piece):
-                        self.cite(person, info, h.group(1), sub)
+                    for st in split_struct_sources(piece):
+                        for sub in expand_source_pieces(st):
+                            self.cite(person, info, h.group(1), sub)
 
     def cite(self, person, info, keys, piece):
         for k in re.split(r",\s*", keys):
@@ -408,28 +441,60 @@ class DescBuilder:
 def detect_free_names(lines):
     """Vrai si les noms ne sont pas écrits en capitales (style de certains arbres Geneanet)."""
     for _, t in lines:
-        if not t or t.startswith("Descendants de") or t.startswith("Jusqu'à"):
+        if not t or t.startswith("Descendants de") or t.startswith("Jusqu"):
             continue
+        t = re.sub(r"(?<=\w) \*(?= |$)", "", t)
         m = re.match(r"^([^,]+?)(?=,\s|\.$|$)", t)
         name = m.group(1).rstrip(".") if m else ""
         return not split_name(name)[1]
     return False
 
 
+def clean_given(given):
+    """« Judicaêl (Julien) -clet » -> (« Judicaêl-Clet », « Julien ») ;
+    « Marie -Catherine », « Jean - Yves » -> « Marie-Catherine », « Jean-Yves »."""
+    nick = None
+    m = re.search(r"\s*\(([^()]+)\)\s*", given or "")
+    if m:
+        nick = m.group(1).strip()
+        given = (given[:m.start()] + " " + given[m.end():]).strip()
+    given = re.sub(r"\s*-\s*", "-", given or "")
+    given = re.sub(r"-([a-zàâäéèêëîïôöûüç])", lambda x: "-" + x.group(1).upper(), given)
+    return re.sub(r"\s+", " ", given).strip(), nick
+
+
+INLINE_UNION = re.compile(r"(?<=[.)])\s+(?=(?:Mariée?|Relation|Contrat de mariage)(?:\s|$))")
+
+
+def split_inline_unions(lines):
+    """« … décédé. Marié le 3 février 1825, … avec X » sur une même ligne : l'union est
+    remise sur sa propre ligne, comme dans la mise en page habituelle."""
+    out = []
+    for indent, t in lines:
+        # « Jacques Christophe * ÉVRARD » : astérisque Geneanet devant le nom, retirée
+        t = re.sub(r"(?<=\w) \*(?= |$)", "", t or "")
+        parts = INLINE_UNION.split(t) if t and not t.startswith(("Note", "Sources")) else [t]
+        for k, p in enumerate(parts):
+            out.append((indent, p.strip() if k else p.rstrip()))
+    return out
+
+
 def convert(pdf_path, place_mode="heredis", include_notes=True):
     """PDF de descendance -> (texte GEDCOM, statistiques, passages non reconnus)."""
     lines, footer = pdf_positioned_lines(pdf_path)
-    title = next((t for _, t in lines if t.startswith("Descendants de")), None)
+    title = next((re.sub(r"(?<=\w) \*(?= |$)", "", t) for _, t in lines if t.startswith("Descendants de")), None)
     tree = Tree(place_mode)
     free = detect_free_names(lines)
     b = DescBuilder(tree, include_notes, free)
     started = False
-    for indent, t in lines:
+    for indent, t in split_inline_unions(lines):
         if not started:
             # on saute l'en-tête (« Descendants de … », « Jusqu'à la … génération »)
             if t.startswith("Descendants de") or t.startswith("Jusqu'à") or not t:
                 continue
             started = True
+        if t.startswith("Total:") or (t == "." and b.open is None):
+            continue                        # « Total: 8 personnes … » en fin de document
         b.feed(indent, t)
     b.finish()
     sexes = infer_sexes(tree)
