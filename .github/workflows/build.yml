@@ -37,7 +37,7 @@ jobs:
         # pip tente de compiler PyMuPDF à partir des sources, ce qui dure des heures)
         run: |
           python -m pip install --upgrade pip
-          pip install --only-binary=:all: -r requirements.txt pyinstaller
+          pip install --prefer-binary --only-binary=pymupdf -r requirements.txt pyinstaller
 
       - name: Vérification rapide
         run: python -c "import pymupdf, app, gedcom_tools, pdf_ascendance, pdf_descendance; print('modules OK')"
